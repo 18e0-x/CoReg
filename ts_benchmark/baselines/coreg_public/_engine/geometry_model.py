@@ -46,7 +46,6 @@ class GeometryModel(DLinearMemoryModel):
         self.pred_len = int(configs.pred_len)
         self.memory_variant = "same_channel"
         self.fusion_mode = "learned"
-        self.fixed_gamma = 0.0
         self.backbone = backbone_class(configs)
         self.backbone_name = backbone_class.__name__
         self.memory_branch = GeometryBranch(configs)

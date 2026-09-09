@@ -12,8 +12,6 @@ import numpy as np
 
 sys.path.insert(0, os.path.abspath(os.path.dirname(os.path.dirname(__file__))))
 
-from ts_benchmark.utils.get_file_name import get_unique_file_suffix
-from ts_benchmark.report import report
 from ts_benchmark.common.constant import CONFIG_PATH, THIRD_PARTY_PATH
 from ts_benchmark.pipeline import pipeline
 from ts_benchmark.utils.parallel import ParallelBackend
@@ -124,17 +122,6 @@ def build_evaluation_config(args: argparse.Namespace, config_data: Dict) -> Dict
     default_strategy_args["_debug_save_path"] = args.save_path
 
     return evaluation_config
-
-
-def build_report_config(args: argparse.Namespace, config_data: Dict) -> Dict:
-    """
-    Builds the report config from commandline arguments and configuration dict
-    """
-    report_config = config_data["report_config"]
-    report_config["aggregate_type"] = args.aggregate_type
-    report_config["save_path"] = args.save_path
-
-    return report_config
 
 
 def init_worker(env: Dict) -> NoReturn:
@@ -275,24 +262,6 @@ if __name__ == "__main__":
         help="Max tasks to run on a single worker when using parallel backends",
     )
 
-    # report_config
-    parser.add_argument(
-        "--aggregate_type",
-        default="mean",
-        help="Select the baseline algorithm to compare",
-    )
-
-    parser.add_argument(
-        "--report-method",
-        type=str,
-        default="csv",
-        choices=[
-            "dash",
-            "csv",
-        ],
-        help="Presentation form of algorithm performance comparison results",
-    )
-
     parser.add_argument(
         "--save-path",
         type=str,
@@ -324,7 +293,6 @@ if __name__ == "__main__":
         "data_config",
         "model_config",
         "evaluation_config",
-        "report_config",
     ]
     for config_name in required_configs:
         if config_data.get(config_name) is None:
@@ -333,8 +301,6 @@ if __name__ == "__main__":
     data_config = build_data_config(args, config_data)
     model_config = build_model_config(args, config_data)
     evaluation_config = build_evaluation_config(args, config_data)
-    report_config = build_report_config(args, config_data)
-
     ParallelBackend().init(
         backend=args.eval_backend,
         n_workers=args.num_workers,
@@ -355,9 +321,5 @@ if __name__ == "__main__":
     finally:
         ParallelBackend().close(force=True)
 
-    report_config["log_files_list"] = log_filenames
-    if args.report_method == "csv":
-        filename = get_unique_file_suffix()
-        leaderboard_file_name = "test_report" + filename
-        report_config["leaderboard_file_name"] = leaderboard_file_name
-    report(report_config, report_method=args.report_method)
+    for log_filename in log_filenames:
+        logging.info("Evaluation log written to %s", log_filename)

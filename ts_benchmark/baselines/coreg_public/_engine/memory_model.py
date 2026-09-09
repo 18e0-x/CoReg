@@ -4,10 +4,7 @@ import numpy as np
 import torch
 import torch.nn as nn
 
-from ts_benchmark.baselines.coreg_public._engine.memory_branch import (
-    IndependentMemoryBranch,
-    MultivariateMemoryBranch,
-)
+from ts_benchmark.baselines.coreg_public._engine.memory_branch import MultivariateMemoryBranch
 from ts_benchmark.baselines.time_series_library.models.DLinear import DLinear
 
 
@@ -65,24 +62,12 @@ class DLinearMemoryModel(nn.Module):
     def __init__(self, configs, backbone_class: type[nn.Module] = DLinear):
         super().__init__()
         self.pred_len = int(configs.pred_len)
-        self.memory_variant = str(getattr(configs, "memory_variant", "global"))
-        self.fusion_mode = str(getattr(configs, "memory_fusion_mode", "learned"))
-        self.fixed_gamma = float(getattr(configs, "memory_fixed_gamma", 0.0))
-        if self.fusion_mode not in {"learned", "fixed"}:
-            raise ValueError("memory_fusion_mode must be 'learned' or 'fixed'.")
+        self.memory_variant = "same_channel"
+        self.fusion_mode = "learned"
         self.backbone = backbone_class(configs)
         self.backbone_name = backbone_class.__name__
-        if self.memory_variant == "independent":
-            self.memory_branch = IndependentMemoryBranch(configs)
-        elif self.memory_variant in {"global", "same_channel"}:
-            configs.memory_retrieval_scope = (
-                "same_channel" if self.memory_variant == "same_channel" else "global"
-            )
-            self.memory_branch = MultivariateMemoryBranch(configs)
-        else:
-            raise ValueError(
-                "memory_variant must be 'global', 'same_channel', or 'independent'."
-            )
+        configs.memory_retrieval_scope = "same_channel"
+        self.memory_branch = MultivariateMemoryBranch(configs)
         self.fusion = MemoryFusion(
             self.memory_branch.topk,
             int(getattr(configs, "memory_fusion_hidden", 128)),
@@ -106,11 +91,6 @@ class DLinearMemoryModel(nn.Module):
     def reset_debug_summary(self) -> None:
         self._debug = self._empty_debug()
 
-    def set_fixed_gamma(self, gamma: float) -> None:
-        if not 0.0 <= gamma <= 1.0:
-            raise ValueError(f"fixed gamma must be in [0, 1], got {gamma}.")
-        self.fixed_gamma = float(gamma)
-
     def get_debug_summary(self) -> dict:
         count = self._debug["count"]
         summary = self.memory_branch.get_memory_summary()
@@ -123,8 +103,6 @@ class DLinearMemoryModel(nn.Module):
             summary["memory_fusion_context_weight_l2"] = float(
                 torch.linalg.vector_norm(context_weight.detach()).cpu().item()
             )
-        if self.fusion_mode == "fixed":
-            summary["memory_selected_gamma"] = self.fixed_gamma
         if count > 0:
             summary.update(
                 {
@@ -150,16 +128,9 @@ class DLinearMemoryModel(nn.Module):
         retrieval_pred, retrieval_scores, diagnostics = self.memory_branch(
             x_enc, index, mode
         )
-        if self.fusion_mode == "fixed":
-            gamma = self.fixed_gamma
-            prediction = base_pred + gamma * (retrieval_pred - base_pred)
-            branch_weights = base_pred.new_empty(base_pred.shape[0], base_pred.shape[2], 2)
-            branch_weights[..., 0] = gamma
-            branch_weights[..., 1] = 1.0 - gamma
-        else:
-            prediction, branch_weights = self.fusion(
-                retrieval_pred, base_pred, retrieval_scores
-            )
+        prediction, branch_weights = self.fusion(
+            retrieval_pred, base_pred, retrieval_scores
+        )
         self._last_branch_weights = branch_weights
 
         if mode == "test":

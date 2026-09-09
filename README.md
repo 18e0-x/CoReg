@@ -1,8 +1,8 @@
 # CoReG: Complementary Retrieval Geometries for Forecasting
 
-CoReG is a retrieval-enhancement module for the TFB evaluation and
-rolling-forecast architecture. It supports six forecasting backbones and their
-CoReG-enhanced versions.
+CoReG is a retrieval-enhancement module integrated with the TFB forecasting
+runtime. This release contains the six backbone adapters used in the paper and
+the single CoReG configuration reported in the paper.
 
 ## Models
 
@@ -13,7 +13,8 @@ Public adapters: `DLinearCoReG`, `PatchMLPCoReG`, `iTransformerCoReG`,
 `xPatchCoReG`, `MICNCoReG`, and `AmplifierCoReG`.
 
 The released configuration is `full_aligned`, using the aligned RoleGeo path
-(`cross_variable_dual_path_reproduced`).
+(`cross_variable_dual_path_reproduced`) and learned branch fusion. Ablation and
+historical research variants are not part of the public interface.
 
 ## Quick start
 
@@ -37,12 +38,11 @@ the same data, split, loss, and metric settings.
 
 ## Layout
 
-- `ts_benchmark/evaluation/`: TFB evaluation runtime.
-- `ts_benchmark/baselines/`: six original backbones.
-- `ts_benchmark/baselines/coreg_public/`: independent CoReG module.
+- `ts_benchmark/evaluation/`: TFB training and evaluation runtime.
+- `ts_benchmark/baselines/`: six original backbones and their adapters.
+- `ts_benchmark/baselines/coreg_public/`: CoReG implementation.
 - `config/`: forecast configuration files.
-- `scripts/audit_release.py`: public dependency audit.
-- `tests/test_public_coreg.py`: adapter smoke checks.
+- `scripts/run_benchmark.py`: benchmark entry point.
 
 Datasets, checkpoints, caches, logs, and results are kept outside the source
 tree.
