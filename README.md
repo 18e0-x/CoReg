@@ -12,9 +12,8 @@ Original implementations: `DLinear`, `PatchMLP`, `iTransformer`, `xPatch`,
 Public adapters: `DLinearCoReG`, `PatchMLPCoReG`, `iTransformerCoReG`,
 `xPatchCoReG`, `MICNCoReG`, and `AmplifierCoReG`.
 
-The released configuration is `full_aligned`, using the aligned RoleGeo path
-(`cross_variable_dual_path_reproduced`) and learned branch fusion. Ablation and
-historical research variants are not part of the public interface.
+The public interface provides the `full_aligned` configuration with the aligned
+RoleGeo path (`cross_variable_dual_path_reproduced`) and learned branch fusion.
 
 ## Quick start
 

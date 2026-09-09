@@ -558,9 +558,15 @@ class MultiscaleRetrievalGeometryBranch(GeometryBranch):
                 raise ValueError(
                     f"scale factor {factor} must divide seq_len and pred_len"
                 )
-        self.multiscale_mode = str(
-            getattr(configs, "Geometry_multiscale_mode", "laplacian")
+        requested_mode = str(
+            getattr(configs, "Geometry_multiscale_mode", "cross_variable_dual_path_reproduced")
         )
+        if requested_mode != "cross_variable_dual_path_reproduced":
+            raise ValueError(
+                "CoReG exposes only Geometry_multiscale_mode="
+                "'cross_variable_dual_path_reproduced'."
+            )
+        self.multiscale_mode = "cross_variable_dual_path_reproduced"
         if self.multiscale_mode not in {
             "laplacian",
             "laplacian_shuffled",
@@ -703,42 +709,6 @@ class MultiscaleRetrievalGeometryBranch(GeometryBranch):
         )
         self._relational_teacher_cache_used = False
         self.relational_exact_branch = None
-        if (
-            self.multiscale_mode.startswith("cross_variable_dual_path")
-            and not self.multiscale_mode.startswith(
-                "cross_variable_dual_path_reproduced"
-            )
-        ):
-            from ts_benchmark.baselines.coreg_public._engine.role_geometry import (
-                RelationalPredictiveContrastGeometryBranch,
-            )
-
-            relational_config = copy.deepcopy(configs)
-            relational_control = (
-                "zero_peer"
-                if self.multiscale_mode.endswith("_zero")
-                else (
-                    "time_shuffled"
-                    if self.multiscale_mode.endswith("_shuffled")
-                    else "aligned"
-                )
-            )
-            setattr(
-                relational_config,
-                "memory_relational_contrast_control",
-                relational_control,
-            )
-            setattr(
-                relational_config,
-                "memory_cache_root",
-                str(
-                    Path(self.cache_root)
-                    / f"dual_path_relational_{relational_control}"
-                ),
-            )
-            self.relational_exact_branch = RelationalPredictiveContrastGeometryBranch(
-                relational_config
-            )
         self._scale_encoder_cache_used = False
         self._scale_encoder_losses: list[float] = []
         self._retrieval_trace_dir = getattr(configs, "coreg_retrieval_trace_dir", "")
@@ -999,39 +969,6 @@ class MultiscaleRetrievalGeometryBranch(GeometryBranch):
                 parameter.requires_grad = False
             encoder.eval()
 
-    def _prepare_relational_multiscale_encoder(
-        self, values: np.ndarray, device: torch.device
-    ) -> None:
-        """Train-time multivariate supervision with target-local inference."""
-        from ts_benchmark.baselines.coreg_public._engine.role_geometry import (
-            RelationalPredictiveContrastGeometryBranch,
-        )
-
-        control = (
-            "time_shuffled"
-            if self.multiscale_mode.endswith("_shuffled")
-            else "aligned"
-        )
-        if (
-            self.relational_multiscale_encoder is None
-            or self._relational_multiscale_config is None
-        ):
-            raise RuntimeError("relational multiscale encoder was not configured")
-        config = copy.deepcopy(self._relational_multiscale_config)
-        setattr(config, "memory_relational_contrast_control", control)
-        setattr(
-            config,
-            "memory_cache_root",
-            str(Path(self.cache_root) / f"relational_multiscale_teacher_{control}"),
-        )
-        teacher = RelationalPredictiveContrastGeometryBranch(config)
-        teacher.prepare_memory(values, device)
-        self.relational_multiscale_encoder.load_state_dict(teacher.encoder.state_dict())
-        self._relational_teacher_cache_used = bool(teacher.cache_used)
-        for parameter in self.relational_multiscale_encoder.parameters():
-            parameter.requires_grad = False
-        self.relational_multiscale_encoder.eval()
-
     def _encode_cross_variable_event_memory(
         self, values: np.ndarray
     ) -> torch.Tensor:
@@ -1184,9 +1121,7 @@ class MultiscaleRetrievalGeometryBranch(GeometryBranch):
                 )
             )
             query_keys = self._truth_keys(query_for_key)
-            if encoder is not self.encoder and self.retrieval_truth_control not in {
-                "raw_history_knn", "untrained_encoder"
-            }:
+            if encoder is not self.encoder:
                 query_keys = F.normalize(encoder(query_for_key), dim=-1)
             if self.multiscale_mode.startswith("dual_relational_multiscale"):
                 base_query_keys = F.normalize(self.encoder(query_for_key), dim=-1)
@@ -1196,7 +1131,6 @@ class MultiscaleRetrievalGeometryBranch(GeometryBranch):
         with stage(f"{prefix}.similarity"):
             similarity = self._similarity(query_keys, memory_keys, batch_size)
         with stage(f"{prefix}.mask"):
-            similarity = self._control_similarity(similarity)
             similarity = self._mask_overlap(
                 similarity, index, batch_size, mode, memory_indices
             )
@@ -1304,8 +1238,6 @@ class MultiscaleRetrievalGeometryBranch(GeometryBranch):
                     reliability_parts.append(reliability)
                 else:
                     retrieved = torch.sum(weights.unsqueeze(-1) * topk_future, dim=1)
-                if self.retrieval_truth_control == "zero_retrieval":
-                    retrieved = torch.zeros_like(retrieved)
                     # A zero-retrieval control must also hide retrieval
                     # evidence from the fusion gate; otherwise the gate can
                     # still use valid similarity/confidence features.
@@ -2248,30 +2180,23 @@ class MultiscaleRetrievalGeometryBranch(GeometryBranch):
 class MultiscaleRetrievalGeometryModel(GeometryModel):
     def __init__(self, configs, backbone_class: type[nn.Module]):
         relational_reference = None
-        requested_mode = str(getattr(configs, "Geometry_multiscale_mode", "laplacian"))
-        if requested_mode.startswith("cross_variable_dual_path_reproduced"):
+        requested_mode = str(
+            getattr(configs, "Geometry_multiscale_mode", "cross_variable_dual_path_reproduced")
+        )
+        if requested_mode != "cross_variable_dual_path_reproduced":
+            raise ValueError(
+                "CoReG exposes only Geometry_multiscale_mode="
+                "'cross_variable_dual_path_reproduced'."
+            )
+        if relational_reference is None:
             from ts_benchmark.baselines.coreg_public._engine.role_geometry import (
                 RelationalPredictiveContrastGeometryModel,
             )
 
             reference_config = copy.deepcopy(configs)
-            configured_control = str(
-                getattr(configs, "memory_relational_contrast_control", "")
-            )
-            reference_control = configured_control or (
-                "zero_peer" if requested_mode.endswith("_zero") else
-                ("time_shuffled" if requested_mode.endswith("_shuffled") else "aligned")
-            )
-            setattr(
-                reference_config,
-                "memory_relational_contrast_control",
-                reference_control,
-            )
             # Truth controls target the primary retrieval branch only.  The
             # relational reference must remain the aligned formal path, or a
             # single control silently perturbs two branches at once.
-            setattr(reference_config, "memory_retrieval_truth_control", "full")
-            setattr(reference_config, "memory_retrieval_truth_use_base_cache", True)
             setattr(
                 reference_config,
                 "memory_require_existing_cache",
@@ -2288,7 +2213,7 @@ class MultiscaleRetrievalGeometryModel(GeometryModel):
                     "memory_cache_root",
                     str(
                         Path(getattr(configs, "memory_cache_root", ".memory_cache"))
-                        / f"dual_path_relational_{reference_control}"
+                        / "dual_path_relational_aligned"
                     ),
                 )
             cpu_reference_rng = torch.random.get_rng_state()
@@ -2544,16 +2469,9 @@ class MultiscaleRetrievalGeometryModel(GeometryModel):
         if self.memory_branch.multiscale_mode.endswith("_shuffled"):
             scale_scores = torch.roll(scale_scores, shifts=1, dims=0)
         scale_count, batch_size, channels, _ = scale_scores.shape
-        if self.fusion_mode == "fixed":
-            scale_weights = base_pred.new_empty(
-                scale_count, batch_size, channels, 2
-            )
-            scale_weights[..., 0] = self.fixed_gamma
-            scale_weights[..., 1] = 1.0 - self.fixed_gamma
-        else:
-            scale_weights = self.fusion.network(
-                scale_scores.reshape(-1, self.memory_branch.topk)
-            ).reshape(scale_count, batch_size, channels, 2)
+        scale_weights = self.fusion.network(
+            scale_scores.reshape(-1, self.memory_branch.topk)
+        ).reshape(scale_count, batch_size, channels, 2)
         prediction = scale_resolved_blend(
             retrieval_pred,
             base_pred,

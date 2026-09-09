@@ -18,7 +18,6 @@ from ts_benchmark.baselines.coreg_public._engine.memory_branch import _normalize
 from ts_benchmark.baselines.coreg_public._engine.geometry_branch import GeometryBranch
 from ts_benchmark.baselines.coreg_public._engine.window_sampling import nested_window_indices
 from ts_benchmark.baselines.coreg_public._engine.geometry_model import GeometryModel, GeometryLearnedFusion
-from ts_benchmark.baselines.coreg_public._engine.stablerel_controls import CONTROLS as RELATION_CONTROLS, build_relation
 
 
 logger = logging.getLogger(__name__)
@@ -28,24 +27,9 @@ class RelationalPredictiveContrastGeometryBranch(GeometryBranch):
     """Train Geometry keys from target futures and synchronized peer-relative roles."""
 
     CACHE_VERSION = 6
-    CONTROLS = {"zero_peer", "aligned", "time_shuffled"} | RELATION_CONTROLS
-
     def __init__(self, configs):
         super().__init__(configs)
-        self.relational_control = str(
-            getattr(configs, "memory_relational_contrast_control", "aligned")
-        )
-        self.relational_control_seed = int(
-            getattr(configs, "memory_relational_contrast_control_seed", self.seed)
-        )
-        self.relational_max_peers = int(
-            getattr(configs, "memory_relational_max_peers", 0)
-        )
-        if not 0 <= self.relational_max_peers <= max(self.channels - 1, 0):
-            raise ValueError(
-                "memory_relational_max_peers must be 0 (all peers) or between "
-                f"1 and {max(self.channels - 1, 0)}"
-            )
+        self.relational_max_peers = 0
         self.require_existing_cache = bool(
             getattr(
                 configs,
@@ -58,11 +42,6 @@ class RelationalPredictiveContrastGeometryBranch(GeometryBranch):
         self.require_existing_relation_artifact = bool(
             getattr(configs, "memory_require_existing_relation_artifact", False)
         )
-        if self.relational_control not in self.CONTROLS:
-            raise ValueError(
-                "memory_relational_contrast_control must be one of "
-                f"{sorted(self.CONTROLS)}"
-            )
         self.cache_lock_timeout_seconds = float(
             getattr(configs, "memory_relational_cache_lock_timeout_seconds", 6 * 60 * 60)
         )
@@ -150,8 +129,6 @@ class RelationalPredictiveContrastGeometryBranch(GeometryBranch):
         metadata.update(
             {
                 "relational_predictive_contrast_version": self.CACHE_VERSION,
-                "relational_predictive_contrast_control": self.relational_control,
-                "relational_predictive_contrast_control_seed": self.relational_control_seed,
                 "relational_predictive_contrast_relation": (
                     "split_half_consistent_first_difference_correlation"
                 ),
@@ -249,11 +226,7 @@ class RelationalPredictiveContrastGeometryBranch(GeometryBranch):
         values = np.ascontiguousarray(values, dtype=np.float32)
         values_tensor = torch.from_numpy(values)
         try:
-            if self.relational_control == "zero_peer":
-                relation_weights = torch.zeros(self.channels, self.channels)
-                coherence = torch.zeros(self.channels)
-                relative_values = torch.zeros_like(values_tensor)
-            else:
+            with torch.no_grad():
                 values_device = values_tensor.to(device)
                 relation_values_device = values_device
                 if self.train_window_ratio < 1.0:
@@ -266,38 +239,14 @@ class RelationalPredictiveContrastGeometryBranch(GeometryBranch):
                     relation_values_device = values_device[
                         starts_tensor.unsqueeze(1) + offsets.unsqueeze(0)
                     ].reshape(-1, self.channels)
-                if self.relational_control in RELATION_CONTROLS:
-                    relation_weights_device, coherence_device = build_relation(
-                        relation_values_device,
-                        self.relational_control,
-                        self.relational_control_seed,
-                    )
-                else:
-                    relation_weights_device, coherence_device = self._stable_relation_weights(
-                        relation_values_device, self.relational_max_peers
-                    )
+                relation_weights_device, coherence_device = self._stable_relation_weights(
+                    relation_values_device, self.relational_max_peers
+                )
                 role_signal = self._role_signal(values_device)
                 normalized_signal = role_signal / role_signal.std(
                     dim=0, keepdim=True
                 ).clamp_min(1e-6)
                 peer_signal = normalized_signal
-                if self.relational_control == "time_shuffled" and self.channels > 1:
-                    num_windows = values_tensor.shape[0] - self.total_window + 1
-                    stride = max(self.total_window + 1, num_windows // self.channels)
-                    # ``torch.roll`` once per channel becomes launch-bound on
-                    # high-dimensional traffic data.  This is the identical
-                    # roll mapping expressed as one indexed gather:
-                    # roll(x, +s)[t] == x[(t - s) mod T].
-                    length = normalized_signal.shape[0]
-                    shifts = (
-                        torch.arange(self.channels, device=device) * stride
-                    ) % length
-                    rows = (
-                        torch.arange(length, device=device).unsqueeze(1)
-                        - shifts.unsqueeze(0)
-                    ) % length
-                    columns = torch.arange(self.channels, device=device)
-                    peer_signal = normalized_signal[rows, columns]
                 relative_values_device = normalized_signal - peer_signal.matmul(
                     relation_weights_device.transpose(0, 1)
                 )
@@ -325,8 +274,6 @@ class RelationalPredictiveContrastGeometryBranch(GeometryBranch):
             if self.relation_artifact_path is not None:
                 payload = {
                     "version": 1,
-                    "control": self.relational_control,
-                    "seed": self.relational_control_seed,
                     "weights": relation_weights,
                     "coherence": coherence,
                 }
@@ -336,8 +283,6 @@ class RelationalPredictiveContrastGeometryBranch(GeometryBranch):
                     existing = torch.load(
                         self.relation_artifact_path, map_location="cpu", weights_only=True
                     )
-                    if existing.get("control") != self.relational_control or int(existing.get("seed", -1)) != self.relational_control_seed:
-                        raise ValueError("StableRel artifact identity mismatch")
                     if not torch.equal(existing["weights"], relation_weights) or not torch.equal(existing["coherence"], coherence):
                         raise ValueError("StableRel artifact tensor mismatch")
                 else:
@@ -384,10 +329,6 @@ class RelationalPredictiveContrastGeometryBranch(GeometryBranch):
         num_windows: int | torch.Tensor,
         device: torch.device,
     ) -> None:
-        if self.relational_control == "zero_peer":
-            super()._train_predictive_encoder(values, num_windows, device)
-            return
-
         if isinstance(num_windows, torch.Tensor):
             eligible_pair_ids = num_windows.long().cpu()
         else:
@@ -486,10 +427,9 @@ class RelationalPredictiveContrastGeometryBranch(GeometryBranch):
                     "Relational predictive contrast produced no legal batches."
                 )
             logger.info(
-                "Relational predictive contrast epoch %d/%d control=%s loss=%.6f",
+                "Relational predictive contrast epoch %d/%d loss=%.6f",
                 epoch + 1,
                 self.pcl_epochs,
-                self.relational_control,
                 float(np.mean(losses)),
             )
         self.encoder.cpu()
@@ -499,8 +439,6 @@ class RelationalPredictiveContrastGeometryBranch(GeometryBranch):
         summary.update(
             {
                 "architecture": "RelationalPredictiveContrastGeometry",
-                "Geometry_relational_contrast_control": self.relational_control,
-                "Geometry_relational_contrast_control_seed": self.relational_control_seed,
                 "Geometry_relational_contrast_max_peers": self.relational_max_peers,
                 "Geometry_relational_contrast_artifact": str(self.relation_artifact_path) if self.relation_artifact_path else None,
                 "Geometry_relational_contrast_artifact_verified": bool(self.relation_artifact_path and self.require_existing_relation_artifact),
@@ -541,7 +479,6 @@ class RelationalPredictiveContrastGeometryModel(GeometryModel):
         self.pred_len = int(configs.pred_len)
         self.memory_variant = "same_channel"
         self.fusion_mode = "learned"
-        self.fixed_gamma = 0.0
         self.backbone = backbone_class(configs)
         self.backbone_name = backbone_class.__name__
         self.memory_branch = RelationalPredictiveContrastGeometryBranch(configs)

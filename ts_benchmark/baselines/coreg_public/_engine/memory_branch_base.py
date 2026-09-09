@@ -62,21 +62,6 @@ class MultivariateMemoryBranch(nn.Module):
 
     def __init__(self, configs):
         super().__init__()
-        self.retrieval_truth_control = str(
-            getattr(configs, "memory_retrieval_truth_control", "full")
-        )
-        if self.retrieval_truth_control not in {
-            "full", "random_neighbors", "shuffled_future", "zero_retrieval",
-            "untrained_encoder", "raw_history_knn",
-        }:
-            raise ValueError(
-                "memory_retrieval_truth_control must be one of full, "
-                "random_neighbors, shuffled_future, zero_retrieval, "
-                "untrained_encoder, raw_history_knn"
-            )
-        self.retrieval_truth_use_base_cache = bool(
-            getattr(configs, "memory_retrieval_truth_use_base_cache", False)
-        )
         self.seq_len = int(configs.seq_len)
         self.pred_len = int(configs.pred_len)
         self.channels = int(configs.enc_in)
@@ -128,13 +113,6 @@ class MultivariateMemoryBranch(nn.Module):
             )
         )
         self.seed = int(configs.memory_seed)
-        # Keep one advancing stream per process.  Re-seeding inside every
-        # forward made random-neighbor controls repeat the same ranking for
-        # every batch, which is not an independent random control.
-        self._control_rng = torch.Generator(device="cpu")
-        self._control_rng.manual_seed(self.seed)
-        self._retrieval_trace_dir = getattr(configs, "coreg_retrieval_trace_dir", "")
-        self._retrieval_trace_batch = 0
         self.train_window_ratio = float(
             getattr(configs, "memory_train_window_ratio", 1.0)
         )
@@ -211,35 +189,10 @@ class MultivariateMemoryBranch(nn.Module):
         self._prepared = False
 
     def _truth_keys(self, x: torch.Tensor) -> torch.Tensor:
-        """Build retrieval keys for the requested truth control."""
-        if self.retrieval_truth_control == "raw_history_knn":
-            # Raw-history KNN has no learned encoder. Adaptive pooling keeps the
-            # key dimension identical while preserving chronology and scale.
-            raw = F.adaptive_avg_pool1d(x.unsqueeze(1), self.embedding_dim).squeeze(1)
-            return F.normalize(raw, dim=-1)
         return F.normalize(self.encoder(x), dim=-1)
-
-    def _control_similarity(self, similarity: torch.Tensor) -> torch.Tensor:
-        if self.retrieval_truth_control != "random_neighbors":
-            return similarity
-        noise = torch.rand(
-            similarity.shape, generator=self._control_rng, device="cpu"
-        )
-        return noise.to(device=similarity.device, dtype=similarity.dtype)
-
-    def _apply_future_control(self) -> None:
-        if self.retrieval_truth_control != "shuffled_future":
-            return
-        generator = torch.Generator(device="cpu")
-        generator.manual_seed(self.seed + 7919)
-        permutation = torch.randperm(self.memory_future.shape[0], generator=generator)
-        self.memory_future = self.memory_future[permutation].contiguous()
 
     @staticmethod
     def _metadata_compatible(actual: dict[str, Any], expected: dict[str, Any]) -> bool:
-        # Older canonical caches carry a newer relational metadata envelope;
-        # the immutable Memory tensors remain compatible when the protocol keys
-        # match. Control-specific keys are still checked when present.
         for key, value in expected.items():
             if key == "version" or key.startswith("relational_predictive_contrast_"):
                 continue
@@ -635,7 +588,6 @@ class MultivariateMemoryBranch(nn.Module):
             selected_ids, self.channels, rounding_mode="floor"
         ).contiguous()
         self.memory_channels = torch.remainder(selected_ids, self.channels).contiguous()
-        self._apply_future_control()
         if self.memory_keys.shape[0] < self.topk:
             raise ValueError(
                 f"Built GMB has {self.memory_keys.shape[0]} items, below memory_topk={self.topk}."
@@ -659,11 +611,6 @@ class MultivariateMemoryBranch(nn.Module):
             "temporal_coverage_anchors": self.temporal_coverage_anchors,
             "seed": self.seed,
         }
-        if (
-            self.retrieval_truth_control != "full"
-            and not self.retrieval_truth_use_base_cache
-        ):
-            metadata["retrieval_truth_control"] = self.retrieval_truth_control
         if self.memory_selection != "medoid":
             metadata["memory_selection"] = self.memory_selection
         return metadata
@@ -731,13 +678,7 @@ class MultivariateMemoryBranch(nn.Module):
                 f"_seed{self.seed}.pt",
                 f"_sel{self.memory_selection}_seed{self.seed}.pt",
             )
-        use_base_cache = bool(
-            getattr(self, "retrieval_truth_use_base_cache", False)
-        ) and self.retrieval_truth_control != "untrained_encoder"
-        if self.retrieval_truth_control == "full" or use_base_cache:
-            cache_path = self.cache_root / cache_name
-        else:
-            cache_path = self.cache_root / self.retrieval_truth_control / cache_name
+        cache_path = self.cache_root / cache_name
         medoid_cache_path = self.cache_root / medoid_cache_name
         external_stratified_path = None
         if self.encoder_cache_root is not None:
@@ -760,7 +701,7 @@ class MultivariateMemoryBranch(nn.Module):
         )
         legacy_path = self.cache_root / legacy_name
 
-        if cache_path.exists() and self.retrieval_truth_control != "untrained_encoder":
+        if cache_path.exists():
             payload = torch.load(cache_path, map_location="cpu")
             if not self._metadata_compatible(payload.get("metadata", {}), metadata):
                 raise ValueError(f"Memory cache metadata mismatch: {cache_path}")
@@ -769,11 +710,10 @@ class MultivariateMemoryBranch(nn.Module):
             self.memory_future = payload["memory_future"].float().contiguous()
             self.memory_starts = payload["memory_starts"].long().contiguous()
             self.memory_channels = payload["memory_channels"].long().contiguous()
-            self._apply_future_control()
             self.cache_used = True
             logger.info("Loaded Memory encoder and GMB cache: %s", cache_path)
         else:
-            if self.require_existing_cache and self.retrieval_truth_control != "untrained_encoder":
+            if self.require_existing_cache:
                 raise FileNotFoundError(
                     "Required Memory cache was not found; cache construction is "
                     f"disabled: {cache_path}"
@@ -781,16 +721,7 @@ class MultivariateMemoryBranch(nn.Module):
             values_tensor = torch.from_numpy(values)
             encoder_cache_path = None
             encoder_cache_metadata = None
-            if self.retrieval_truth_control == "untrained_encoder":
-                # Keep the constructor initialization, explicitly bypassing
-                # trained encoder/cache state for this control.
-                generator_state = torch.random.get_rng_state()
-                torch.manual_seed(self.seed)
-                for module in self.encoder.modules():
-                    if hasattr(module, "reset_parameters"):
-                        module.reset_parameters()
-                torch.random.set_rng_state(generator_state)
-            elif (
+            if (
                 self.memory_selection
                 in {"uniform", "stratified_medoid", "information_arc"}
                 and medoid_cache_path.exists()
@@ -820,10 +751,6 @@ class MultivariateMemoryBranch(nn.Module):
                 encoder_payload = torch.load(encoder_cache_path, map_location="cpu")
                 payload_metadata = encoder_payload.get("metadata", {})
                 expected_metadata = dict(encoder_cache_metadata)
-                if self.retrieval_truth_control != "full":
-                    payload_metadata = dict(payload_metadata)
-                    payload_metadata.pop("retrieval_truth_control", None)
-                    expected_metadata.pop("retrieval_truth_control", None)
                 if not self._metadata_compatible(payload_metadata, expected_metadata):
                     raise ValueError(
                         f"Memory encoder cache metadata mismatch: {encoder_cache_path}"
@@ -852,9 +779,8 @@ class MultivariateMemoryBranch(nn.Module):
                     values_tensor, training_window_spec, device
                 )
             self._build_memory(values_tensor, device)
-            if self.retrieval_truth_control != "untrained_encoder":
-                cache_path.parent.mkdir(parents=True, exist_ok=True)
-                torch.save(
+            cache_path.parent.mkdir(parents=True, exist_ok=True)
+            torch.save(
                 {
                     "metadata": metadata,
                     "encoder_state": copy.deepcopy(self.encoder.state_dict()),
@@ -864,7 +790,7 @@ class MultivariateMemoryBranch(nn.Module):
                     "memory_channels": self.memory_channels.cpu(),
                 },
                     cache_path,
-                )
+            )
             self.cache_used = False
             logger.info("Built and cached Memory encoder/GMB: %s", cache_path)
 
@@ -940,7 +866,6 @@ class MultivariateMemoryBranch(nn.Module):
                 query_keys, self.memory_keys
             )
             similarity = torch.matmul(query_keys, memory_keys.transpose(0, 1))
-        similarity = self._control_similarity(similarity)
         if mode == "train":
             if index is None:
                 raise ValueError("Training Memory retrieval requires window indices.")
@@ -1015,8 +940,6 @@ class MultivariateMemoryBranch(nn.Module):
         retrieved = retrieved * query_std + query_mean
         retrieval_pred = retrieved.reshape(batch_size, channels, self.pred_len)
         retrieval_pred = retrieval_pred.permute(0, 2, 1).contiguous()
-        if self.retrieval_truth_control == "zero_retrieval":
-            retrieval_pred = torch.zeros_like(retrieval_pred)
 
         source_channels = self.memory_channels[topk_indices]
         diagnostics = {
@@ -1028,10 +951,6 @@ class MultivariateMemoryBranch(nn.Module):
         fusion_scores = self._scores_for_fusion(
             topk_similarity, confidence, adjusted_scores
         )
-        if self.retrieval_truth_control == "zero_retrieval":
-            # Do not leak valid retrieval evidence to the learned fusion gate
-            # when this control is meant to remove the retrieval path.
-            fusion_scores = torch.zeros_like(fusion_scores)
         fusion_scores = self._augment_fusion_scores(
             fusion_scores, topk_future, weights
         )
@@ -1057,7 +976,6 @@ class MultivariateMemoryBranch(nn.Module):
             "memory_factorized_confidence_min_elements": self.factorized_confidence_min_elements,
             "memory_confidence_last_execution": self._last_confidence_execution,
             "memory_encoder_cache_reused": self.encoder_cache_reused,
-            "memory_retrieval_truth_control": self.retrieval_truth_control,
         }
         if self.encoder_cache_source is not None:
             summary["memory_encoder_cache_source"] = self.encoder_cache_source
@@ -1068,79 +986,3 @@ class MultivariateMemoryBranch(nn.Module):
             )
             summary["memory_gmb_size_per_channel"] = counts.tolist()
         return summary
-
-
-class IndependentMemoryBranch(nn.Module):
-    """One complete Memory encoder and memory bank per target channel."""
-
-    def __init__(self, configs):
-        super().__init__()
-        self.channels = int(configs.enc_in)
-        self.topk = int(getattr(configs, "memory_topk", 50))
-        branches = []
-        for _ in range(self.channels):
-            channel_config = copy.copy(configs)
-            channel_config.enc_in = 1
-            channel_config.dec_in = 1
-            channel_config.c_out = 1
-            channel_config.memory_retrieval_scope = "global"
-            branches.append(MultivariateMemoryBranch(channel_config))
-        self.branches = nn.ModuleList(branches)
-
-    def prepare_memory(self, values: np.ndarray, device: torch.device) -> None:
-        if values.ndim != 2 or values.shape[1] != self.channels:
-            raise ValueError(
-                f"Expected training values [T, {self.channels}], got {values.shape}."
-            )
-        for channel, branch in enumerate(self.branches):
-            logger.info(
-                "Preparing independent Memory memory for channel %d/%d.",
-                channel + 1,
-                self.channels,
-            )
-            branch.prepare_memory(values[:, channel : channel + 1], device)
-
-    def forward(
-        self,
-        x: torch.Tensor,
-        index: torch.Tensor | None,
-        mode: str,
-    ) -> tuple[torch.Tensor, torch.Tensor, dict[str, torch.Tensor]]:
-        predictions = []
-        scores = []
-        confidences = []
-        same_channel_ratios = []
-        for channel, branch in enumerate(self.branches):
-            prediction, channel_scores, diagnostics = branch(
-                x[:, :, channel : channel + 1],
-                index,
-                mode,
-            )
-            predictions.append(prediction)
-            scores.append(channel_scores)
-            confidences.append(diagnostics["confidence_mean"])
-            same_channel_ratios.append(diagnostics["same_channel_ratio"])
-
-        return (
-            torch.cat(predictions, dim=2),
-            torch.cat(scores, dim=1),
-            {
-                "confidence_mean": torch.stack(confidences).mean(),
-                "same_channel_ratio": torch.stack(same_channel_ratios).mean(),
-            },
-        )
-
-    def get_memory_summary(self) -> dict[str, Any]:
-        return {
-            "memory_cache_path": [branch.cache_path for branch in self.branches],
-            "memory_cache_used": all(branch.cache_used for branch in self.branches),
-            "memory_gmb_size": sum(
-                int(branch.memory_keys.shape[0]) for branch in self.branches
-            ),
-            "memory_gmb_size_per_channel": [
-                int(branch.memory_keys.shape[0]) for branch in self.branches
-            ],
-            "memory_topk": self.topk,
-            "memory_retrieval_scope": "independent",
-        }
-

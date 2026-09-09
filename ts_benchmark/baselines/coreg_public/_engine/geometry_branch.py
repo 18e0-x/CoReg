@@ -54,8 +54,6 @@ class GeometryBranch(MultivariateMemoryBranch):
             similarity = similarity.permute(1, 0, 2).reshape(
                 batch_size * channels, -1
             )
-        with stage("rolegeo.mask"):
-            similarity = self._control_similarity(similarity)
         with stage("rolegeo.topk"):
             topk_similarity, local_indices = torch.topk(
                 similarity, self.topk, dim=1
@@ -105,8 +103,6 @@ class GeometryBranch(MultivariateMemoryBranch):
                 weights = self._compute_neighbor_weights(adjusted)
                 weights = self._refine_neighbor_weights(weights, futures)
                 retrieved = torch.sum(weights.unsqueeze(-1) * futures, dim=1)
-                if self.retrieval_truth_control == "zero_retrieval":
-                    retrieved = torch.zeros_like(retrieved)
                 retrieved_parts.append(retrieved)
                 fusion_scores = self._scores_for_fusion(
                     topk_similarity[start:end], confidence, adjusted
@@ -130,8 +126,6 @@ class GeometryBranch(MultivariateMemoryBranch):
             retrieval_pred = retrieved.reshape(
                 batch_size, channels, self.pred_len
             ).permute(0, 2, 1).contiguous()
-            if self.retrieval_truth_control == "zero_retrieval":
-                retrieval_pred = torch.zeros_like(retrieval_pred)
         self._last_confidence_execution = "factorized"
         self._streaming_calls += 1
         diagnostics = {

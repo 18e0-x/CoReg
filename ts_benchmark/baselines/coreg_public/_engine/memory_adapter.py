@@ -147,7 +147,6 @@ MODEL_HYPER_PARAMS = {
     "memory_cache_root": ".memory_cache",
     "memory_backbone_checkpoint_root": None,
     "memory_training_checkpoint_root": None,
-    "memory_fixed_gamma_candidates": [0.0, 0.1, 0.25, 0.5, 0.75, 1.0],
     "validation_shuffle": False,
 }
 
@@ -866,47 +865,6 @@ class DLinearMemory(ModelBase):
             raise RuntimeError("Memory validation processed no batches.")
         return float(np.mean(losses))
 
-    def _select_fixed_gamma(
-        self,
-        valid_loader: DataLoader,
-        criterion: nn.Module,
-        device: torch.device,
-        smoke_limit: int | None,
-    ) -> float:
-        candidates = [float(value) for value in self.config.memory_fixed_gamma_candidates]
-        if not candidates or any(value < 0.0 or value > 1.0 for value in candidates):
-            raise ValueError("memory_fixed_gamma_candidates must contain values in [0, 1].")
-        squared_errors = {gamma: [] for gamma in candidates}
-        self.model.eval()
-        with torch.no_grad():
-            for batch_idx, (index, batch_x, batch_y) in enumerate(valid_loader):
-                if smoke_limit is not None and batch_idx >= smoke_limit:
-                    break
-                _, base_pred, retrieval_pred = self.model(
-                    batch_x.to(device),
-                    index,
-                    mode="valid",
-                    return_branches=True,
-                )
-                batch_y = batch_y.to(device)
-                for gamma in candidates:
-                    prediction = base_pred + gamma * (retrieval_pred - base_pred)
-                    squared_errors[gamma].append(
-                        float(
-                            self._compute_loss(prediction, batch_y, criterion)
-                            .cpu()
-                            .item()
-                        )
-                    )
-        if not squared_errors[candidates[0]]:
-            raise RuntimeError("Fixed-gamma selection processed no validation batches.")
-        losses = {
-            gamma: float(np.mean(values)) for gamma, values in squared_errors.items()
-        }
-        selected = min(candidates, key=lambda gamma: losses[gamma])
-        logger.info("Memory validation gamma losses: %s; selected gamma=%.4f", losses, selected)
-        return selected
-
     def forecast_fit(
         self,
         train_valid_data: pd.DataFrame,
@@ -1014,7 +972,7 @@ class DLinearMemory(ModelBase):
                 stage_name=self.TRAINING_MODE,
                 loss_mode=self.TRAINING_MODE,
             )
-        elif self.TRAINING_MODE in {"frozen_base_fusion", "frozen_base_fixed"}:
+        elif self.TRAINING_MODE == "frozen_base_fusion":
             if base_valid_loader is None or memory_valid_loader is None:
                 raise ValueError(
                     f"{self.MODEL_NAME} requires validation data for staged training."
@@ -1047,11 +1005,10 @@ class DLinearMemory(ModelBase):
             if os.environ.get("memory_PRETRAIN_BACKBONE_ONLY") == "1":
                 logger.info("Memory Backbone checkpoint ready; pretrain-only run complete.")
                 raise SystemExit(0)
-            train_fusion = self.TRAINING_MODE == "frozen_base_fusion"
             self._set_trainable_modules(
                 backbone=False,
                 retrieval=True,
-                fusion=train_fusion,
+                fusion=True,
             )
             self.check_point = self._train_stage(
                 memory_train_loader,
@@ -1059,15 +1016,9 @@ class DLinearMemory(ModelBase):
                 criterion,
                 device,
                 smoke_limit,
-                stage_name=("frozen_base_fusion" if train_fusion else "retrieval_only"),
-                loss_mode=("joint" if train_fusion else "retrieval"),
+                stage_name="frozen_base_fusion",
+                loss_mode="joint",
             )
-            if self.TRAINING_MODE == "frozen_base_fixed":
-                selected_gamma = self._select_fixed_gamma(
-                    memory_valid_loader, criterion, device, smoke_limit
-                )
-                self._unwrap_model().set_fixed_gamma(selected_gamma)
-                self.check_point = copy.deepcopy(self.model.state_dict())
         else:
             raise ValueError(f"Unknown Memory training mode: {self.TRAINING_MODE}.")
 
@@ -1403,35 +1354,12 @@ class DLinearMemory(ModelBase):
         return summary
 
 
-class DLinearSameChannelMemory(DLinearMemory):
-    """DLinear with shared Memory representation and same-channel retrieval."""
-
-    MODEL_NAME = "DLinearSameChannelMemory"
-    memory_VARIANT = "same_channel"
-
-
-class DLinearIndependentMemory(DLinearMemory):
-    """DLinear with one independent Memory branch per target channel."""
-
-    MODEL_NAME = "DLinearIndependentMemory"
-    memory_VARIANT = "independent"
-
-
 class DLinearSameChannelMemoryFrozenBase(DLinearMemory):
     """Pretrained frozen DLinear with learned Memory fusion."""
 
     MODEL_NAME = "DLinearSameChannelMemoryFrozenBase"
     memory_VARIANT = "same_channel"
     TRAINING_MODE = "frozen_base_fusion"
-
-
-class DLinearSameChannelMemoryFixedGamma(DLinearMemory):
-    """Pretrained frozen branches with validation-selected residual fusion."""
-
-    MODEL_NAME = "DLinearSameChannelMemoryFixedGamma"
-    memory_VARIANT = "same_channel"
-    TRAINING_MODE = "frozen_base_fixed"
-    FUSION_MODE = "fixed"
 
 
 class PatchTSTSameChannelMemoryFrozenBase(DLinearMemory):
@@ -1444,14 +1372,6 @@ class PatchTSTSameChannelMemoryFrozenBase(DLinearMemory):
     BASE_DEBUG_NAME = "patchtst_only"
 
 
-class PatchTSTSameChannelMemoryFixedGamma(PatchTSTSameChannelMemoryFrozenBase):
-    """Pretrained frozen PatchTST with validation-selected Memory fusion."""
-
-    MODEL_NAME = "PatchTSTSameChannelMemoryFixedGamma"
-    TRAINING_MODE = "frozen_base_fixed"
-    FUSION_MODE = "fixed"
-
-
 class PatchMLPSameChannelMemoryFrozenBase(DLinearMemory):
     """Pretrained frozen PatchMLP with same-channel learned Memory fusion."""
 
@@ -1462,14 +1382,6 @@ class PatchMLPSameChannelMemoryFrozenBase(DLinearMemory):
     BASE_DEBUG_NAME = "patchmlp_only"
 
 
-class PatchMLPSameChannelMemoryFixedGamma(PatchMLPSameChannelMemoryFrozenBase):
-    """Pretrained frozen PatchMLP with validation-selected Memory fusion."""
-
-    MODEL_NAME = "PatchMLPSameChannelMemoryFixedGamma"
-    TRAINING_MODE = "frozen_base_fixed"
-    FUSION_MODE = "fixed"
-
-
 class AmplifierSameChannelMemoryFrozenBase(DLinearMemory):
     """Pretrained frozen Amplifier with same-channel learned Memory fusion."""
 
@@ -1478,14 +1390,6 @@ class AmplifierSameChannelMemoryFrozenBase(DLinearMemory):
     TRAINING_MODE = "frozen_base_fusion"
     BACKBONE_CLASS = AmplifierModel
     BASE_DEBUG_NAME = "amplifier_only"
-
-
-class AmplifierSameChannelMemoryFixedGamma(AmplifierSameChannelMemoryFrozenBase):
-    """Pretrained frozen Amplifier with validation-selected Memory fusion."""
-
-    MODEL_NAME = "AmplifierSameChannelMemoryFixedGamma"
-    TRAINING_MODE = "frozen_base_fixed"
-    FUSION_MODE = "fixed"
 
 
 class MICNSameChannelMemoryFrozenBase(DLinearMemory):
@@ -1547,14 +1451,6 @@ class xPatchSameChannelMemoryFrozenBase(DLinearMemory):
         adjust_xpatch_learning_rate(optimizer, epoch, self.config)
 
 
-class xPatchSameChannelMemoryFixedGamma(xPatchSameChannelMemoryFrozenBase):
-    """Pretrained frozen xPatch with validation-selected Memory fusion."""
-
-    MODEL_NAME = "xPatchSameChannelMemoryFixedGamma"
-    TRAINING_MODE = "frozen_base_fixed"
-    FUSION_MODE = "fixed"
-
-
 class iTransformerSameChannelMemoryFrozenBase(DLinearMemory):
     """Pretrained frozen iTransformer with learned Memory fusion."""
 
@@ -1563,16 +1459,6 @@ class iTransformerSameChannelMemoryFrozenBase(DLinearMemory):
     TRAINING_MODE = "frozen_base_fusion"
     BACKBONE_CLASS = iTransformer
     BASE_DEBUG_NAME = "itransformer_only"
-
-
-class iTransformerSameChannelMemoryFixedGamma(
-    iTransformerSameChannelMemoryFrozenBase
-):
-    """Pretrained frozen iTransformer with validation-selected Memory fusion."""
-
-    MODEL_NAME = "iTransformerSameChannelMemoryFixedGamma"
-    TRAINING_MODE = "frozen_base_fixed"
-    FUSION_MODE = "fixed"
 
 
 
