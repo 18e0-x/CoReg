@@ -1,18 +1,15 @@
 # -*- coding: utf-8 -*-
 import itertools
-import json
-import os
 import shutil
 import tempfile
 import time
-from typing import List, Optional, Tuple, Any, Dict
 from pathlib import Path
+from typing import List, Optional, Tuple, Any, Dict
 
 import numpy as np
 import pandas as pd
 from numpy.lib.stride_tricks import sliding_window_view
 
-from ts_benchmark.common.constant import ROOT_PATH
 from ts_benchmark.evaluation.metrics import regression_metrics
 from ts_benchmark.evaluation.strategy.constants import FieldNames
 from ts_benchmark.evaluation.strategy.forecasting import ForecastingStrategy
@@ -185,7 +182,6 @@ class RollingForecast(ForecastingStrategy):
         "num_rollings",
         "save_true_pred",
         "target_channel",
-        "_debug_save_path",
     ]
 
     @staticmethod
@@ -253,54 +249,6 @@ class RollingForecast(ForecastingStrategy):
         else:
             return self._eval_batch(series, meta_info, model, series_name)
 
-    def _reset_model_debug_summary(self, model: ModelBase) -> None:
-        reset_fn = getattr(model, "reset_debug_summary", None)
-        if callable(reset_fn):
-            reset_fn()
-
-    def _write_model_debug_summary(self, model: ModelBase, series_name: str) -> None:
-        summary_fn = getattr(model, "get_debug_summary", None)
-        if not callable(summary_fn):
-            return
-        summary = summary_fn()
-        if not summary:
-            return
-
-        save_path = self.strategy_config.get("_debug_save_path")
-        if not save_path:
-            return
-
-        result_dir = Path(save_path)
-        if not os.path.isabs(str(result_dir)):
-            result_dir = Path(ROOT_PATH) / "result" / result_dir
-        result_dir.mkdir(parents=True, exist_ok=True)
-
-        payload = {
-            "series_name": series_name,
-            "strategy_name": self.strategy_config.get("strategy_name"),
-            "horizon": self.strategy_config.get("horizon"),
-            "debug_summary": summary,
-        }
-        (result_dir / "gamma_summary.json").write_text(
-            json.dumps(payload, ensure_ascii=False, indent=2),
-            encoding="utf-8",
-        )
-
-    @staticmethod
-    def _update_model_debug_targets(
-        model: ModelBase,
-        targets: np.ndarray,
-        window_starts: Optional[list[int]] = None,
-    ) -> None:
-        update_fn = getattr(model, "update_debug_targets", None)
-        if callable(update_fn):
-            try:
-                update_fn(targets, window_starts=window_starts)
-            except TypeError:
-                # Keep compatibility with adapters that only expose the
-                # original aggregate-debug callback.
-                update_fn(targets)
-
     def _eval_sample(
         self,
         series: pd.DataFrame,
@@ -335,7 +283,6 @@ class RollingForecast(ForecastingStrategy):
         covariates_train = {}
         covariates_train["exog"] = exog_data
 
-        self._reset_model_debug_summary(model)
         start_fit_time = time.time()
         fit_method = model.forecast_fit if hasattr(model, "forecast_fit") else model.fit
         fit_method(
@@ -386,8 +333,6 @@ class RollingForecast(ForecastingStrategy):
         inference_data_encoded = (
             self._encode_data(all_rolling_predict) if save_true_pred else np.nan
         )
-        self._write_model_debug_summary(model, series_name)
-
         single_series_results += [
             series_name,
             end_fit_time - start_fit_time,
@@ -435,7 +380,6 @@ class RollingForecast(ForecastingStrategy):
         covariates_train["exog"] = exog_train_valid_data
         covariates4batch["exog"] = exog_data4batch
 
-        self._reset_model_debug_summary(model)
         start_fit_time = time.time()
         fit_method = model.forecast_fit if hasattr(model, "forecast_fit") else model.fit
         fit_method(
@@ -449,28 +393,6 @@ class RollingForecast(ForecastingStrategy):
 
         index_list = self._get_index(train_length, test_length, horizon, stride)
         index_list = index_list[:num_rollings]
-        smoke_max_batches = os.environ.get("TFB_SMOKE_MAX_BATCHES")
-        if smoke_max_batches:
-            try:
-                smoke_limit = int(smoke_max_batches)
-            except ValueError:
-                smoke_limit = 0
-            if smoke_limit > 0:
-                index_list = index_list[:smoke_limit]
-        # Optional one-window diagnostic used for retrieval trace inspection.
-        # The ordinal is relative to the canonical rolling index list, so this
-        # does not alter train/test splitting or model behavior.
-        trace_window = os.environ.get("TFB_TRACE_ONLY_WINDOW")
-        if trace_window:
-            try:
-                trace_idx = int(trace_window)
-            except ValueError as exc:
-                raise ValueError("TFB_TRACE_ONLY_WINDOW must be an integer") from exc
-            full_index_list = self._get_index(train_length, test_length, horizon, stride)
-            full_index_list = full_index_list[:num_rollings]
-            if trace_idx < 0 or trace_idx >= len(full_index_list):
-                raise IndexError(f"TFB_TRACE_ONLY_WINDOW={trace_idx} outside {len(full_index_list)} windows")
-            index_list = [full_index_list[trace_idx]]
 
         batch_maker = RollingForecastEvalBatchMaker(
             target4batch,
@@ -478,9 +400,8 @@ class RollingForecast(ForecastingStrategy):
             covariates4batch,
         )
 
-        spool_root = getattr(getattr(model, "config", None), "coreg_spool_root", None)
-        prediction_root = (Path(spool_root) / "rolling_predictions"
-                           if spool_root else Path(tempfile.mkdtemp(prefix="tfb_rolling_predictions_")))
+        prediction_root = tempfile.mkdtemp(prefix="tfb_rolling_predictions_")
+        prediction_root = Path(prediction_root)
         prediction_root.mkdir(parents=True, exist_ok=True)
         prediction_path = prediction_root / "predictions.float32"
         prediction_count = 0
@@ -520,8 +441,6 @@ class RollingForecast(ForecastingStrategy):
             targets = batch_maker.make_batch_eval(horizon)["target"]
             if len(targets) != len(all_predicts):
                 raise RuntimeError("Predictions' len don't equal targets' len!")
-            self._update_model_debug_targets(model, targets, window_starts=index_list)
-
             all_test_results = []
             for predicts, target in zip(all_predicts, targets):
                 all_test_results.append(
@@ -548,7 +467,6 @@ class RollingForecast(ForecastingStrategy):
                 encoded_results.append(inference_data_encoded)
             else:
                 actual_data_encoded = inference_data_encoded = np.nan
-            self._write_model_debug_summary(model, series_name)
             keep_encoded_results = True
         finally:
             if not keep_encoded_results:

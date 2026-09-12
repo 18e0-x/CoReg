@@ -1,9 +1,4 @@
-"""Public TFB adapters for the six supported forecasting backbones.
-
-The adapter names are intentionally stable and contain no historical research
-aliases.  Each class keeps the original backbone implementation and adds the
-same-channel CoReG retrieval branch through the private engine package.
-"""
+"""Public TFB adapters for the six supported forecasting backbones."""
 from __future__ import annotations
 
 from ._engine.memory_adapter import (
@@ -17,37 +12,34 @@ from ._engine.memory_adapter import (
 from ._engine.time_geometry import MultiscaleRetrievalGeometryModel
 
 
-class _AlignedCoReGMixin:
+class _CoReGMixin:
     MODEL_CLASS = MultiscaleRetrievalGeometryModel
 
     def __init__(self, **kwargs):
-        kwargs.setdefault("Geometry_multiscale_mode", "cross_variable_dual_path_reproduced")
-        kwargs.setdefault("Geometry_multiscale_factors", (4, 2, 1))
-        kwargs.setdefault("memory_variant", "same_channel")
         super().__init__(**kwargs)
 
 
-class DLinearCoReG(_AlignedCoReGMixin, DLinearSameChannelMemoryFrozenBase):
+class DLinearCoReG(_CoReGMixin, DLinearSameChannelMemoryFrozenBase):
     MODEL_NAME = "DLinearCoReG"
 
 
-class PatchMLPCoReG(_AlignedCoReGMixin, PatchMLPSameChannelMemoryFrozenBase):
+class PatchMLPCoReG(_CoReGMixin, PatchMLPSameChannelMemoryFrozenBase):
     MODEL_NAME = "PatchMLPCoReG"
 
 
-class iTransformerCoReG(_AlignedCoReGMixin, iTransformerSameChannelMemoryFrozenBase):
+class iTransformerCoReG(_CoReGMixin, iTransformerSameChannelMemoryFrozenBase):
     MODEL_NAME = "iTransformerCoReG"
 
 
-class xPatchCoReG(_AlignedCoReGMixin, xPatchSameChannelMemoryFrozenBase):
+class xPatchCoReG(_CoReGMixin, xPatchSameChannelMemoryFrozenBase):
     MODEL_NAME = "xPatchCoReG"
 
 
-class MICNCoReG(_AlignedCoReGMixin, MICNSameChannelMemoryFrozenBase):
+class MICNCoReG(_CoReGMixin, MICNSameChannelMemoryFrozenBase):
     MODEL_NAME = "MICNCoReG"
 
 
-class AmplifierCoReG(_AlignedCoReGMixin, AmplifierSameChannelMemoryFrozenBase):
+class AmplifierCoReG(_CoReGMixin, AmplifierSameChannelMemoryFrozenBase):
     MODEL_NAME = "AmplifierCoReG"
 
 

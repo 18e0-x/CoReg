@@ -44,7 +44,6 @@ class GeometryModel(DLinearMemoryModel):
     def __init__(self, configs, backbone_class: type[nn.Module]):
         nn.Module.__init__(self)
         self.pred_len = int(configs.pred_len)
-        self.memory_variant = "same_channel"
         self.fusion_mode = "learned"
         self.backbone = backbone_class(configs)
         self.backbone_name = backbone_class.__name__
@@ -53,12 +52,5 @@ class GeometryModel(DLinearMemoryModel):
             self.memory_branch.topk,
             int(getattr(configs, "memory_fusion_hidden", 128)),
         )
-        self._debug = self._empty_debug()
-
-    def get_debug_summary(self) -> dict:
-        summary = super().get_debug_summary()
-        summary["architecture"] = "CoReG"
-        summary["coreg_fusion"] = "learned"
-        return summary
 
 

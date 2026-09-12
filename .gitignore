@@ -9,6 +9,7 @@ batch_runs/
 checkpoints/
 artifacts/
 cache/
+.memory_cache/
 *.pt
 *.pth
 *.ckpt

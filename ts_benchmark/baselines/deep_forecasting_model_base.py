@@ -26,17 +26,6 @@ from ts_benchmark.utils.data_processing import split_time
 logger = logging.getLogger(__name__)
 
 
-def _get_smoke_max_batches() -> int | None:
-    value = os.environ.get("TFB_SMOKE_MAX_BATCHES")
-    if value is None or value == "":
-        return None
-    try:
-        parsed = int(value)
-    except ValueError:
-        return None
-    return parsed if parsed > 0 else None
-
-
 def _format_seconds(seconds: float) -> str:
     if seconds < 60:
         return f"{seconds:.2f}s"
@@ -367,17 +356,8 @@ class DeepForecastingModelBase(ModelBase):
         total_loss = []
         self.model.eval()
         device = get_device()
-        smoke_max_batches = _get_smoke_max_batches()
         with torch.no_grad():
-            for batch_idx, (input, target, input_mark, target_mark) in enumerate(
-                valid_data_loader
-            ):
-                if smoke_max_batches is not None and batch_idx >= smoke_max_batches:
-                    logger.info(
-                        "Smoke mode active: validation limited to %d batches.",
-                        smoke_max_batches,
-                    )
-                    break
+            for input, target, input_mark, target_mark in valid_data_loader:
                 input, target, input_mark, target_mark = (
                     input.to(device),
                     target.to(device),
@@ -495,7 +475,6 @@ class DeepForecastingModelBase(ModelBase):
         )
 
         print(f"Total trainable parameters: {total_params}")
-        smoke_max_batches = _get_smoke_max_batches()
         train_batches_per_epoch = len(self.train_data_loader)
 
         for epoch in range(config.num_epochs):
@@ -506,12 +485,6 @@ class DeepForecastingModelBase(ModelBase):
             for i, (input, target, input_mark, target_mark) in enumerate(
                 self.train_data_loader
             ):
-                if smoke_max_batches is not None and i >= smoke_max_batches:
-                    logger.info(
-                        "Smoke mode active: training limited to %d batches per epoch.",
-                        smoke_max_batches,
-                    )
-                    break
                 processed_train_batches += 1
                 optimizer.zero_grad()
                 input, target, input_mark, target_mark = (

@@ -38,6 +38,7 @@ from ts_benchmark.baselines.xpatch.utils.tools import (
 from ts_benchmark.baselines.utils import (
     EarlyStopping,
     adjust_learning_rate,
+    get_time_mark,
     train_val_split,
 )
 from ts_benchmark.models.model_base import BatchMaker, ModelBase
@@ -45,44 +46,6 @@ from ts_benchmark.utils.get_device import get_device
 
 
 logger = logging.getLogger(__name__)
-
-
-class _PredictionSpool:
-    """Disk-backed float32 batches for branch diagnostics."""
-
-    def __init__(self, path: Path):
-        self.path = path
-        self.count = 0
-        self.sample_shape: tuple[int, ...] | None = None
-
-    def __bool__(self) -> bool:
-        return self.count > 0
-
-    def append(self, values: np.ndarray) -> None:
-        values = np.ascontiguousarray(values, dtype=np.float32)
-        sample_shape = tuple(values.shape[1:])
-        if self.sample_shape is None:
-            self.sample_shape = sample_shape
-        elif self.sample_shape != sample_shape:
-            raise ValueError(
-                f"Prediction shape changed from {self.sample_shape} to {sample_shape}."
-            )
-        # TFB may clean process-local temporary directories between fit and
-        # rolling forecast; recreate the spool parent before every append.
-        self.path.parent.mkdir(parents=True, exist_ok=True)
-        with self.path.open("ab") as output:
-            values.tofile(output)
-        self.count += int(values.shape[0])
-
-    def open(self) -> np.memmap:
-        if not self or self.sample_shape is None:
-            raise RuntimeError(f"No predictions were written to {self.path}.")
-        return np.memmap(
-            self.path,
-            dtype=np.float32,
-            mode="r",
-            shape=(self.count, *self.sample_shape),
-        )
 
 
 class xPatchMemoryBackbone(xPatchModel):
@@ -134,8 +97,6 @@ MODEL_HYPER_PARAMS = {
     "memory_valid_batch_size": None,
     "memory_eval_batch_size": None,
     "memory_eval_runtime_batch_size": None,
-    "memory_collect_branch_debug": True,
-    "memory_debug_horizon_segments": 0,
     "memory_encode_batch_size": 1024,
     "memory_cluster_batch_size": 4096,
     "memory_cluster_iterations": 100,
@@ -149,17 +110,6 @@ MODEL_HYPER_PARAMS = {
     "memory_training_checkpoint_root": None,
     "validation_shuffle": False,
 }
-
-
-def _smoke_max_batches() -> int | None:
-    value = os.environ.get("TFB_SMOKE_MAX_BATCHES")
-    if not value:
-        return None
-    try:
-        parsed = int(value)
-    except ValueError:
-        return None
-    return parsed if parsed > 0 else None
 
 
 class _Config:
@@ -208,6 +158,9 @@ class _IndexedWindowDataset(Dataset):
         seq_len: int,
         pred_len: int,
         indices: np.ndarray | None = None,
+        time_index: pd.Index | None = None,
+        freq: str = "h",
+        label_len: int = 0,
     ):
         self.values = np.ascontiguousarray(values, dtype=np.float32)
         self.seq_len = seq_len
@@ -218,6 +171,10 @@ class _IndexedWindowDataset(Dataset):
             if indices is None
             else np.ascontiguousarray(indices, dtype=np.int64)
         )
+        self.time_marks = None
+        self.label_len = int(label_len)
+        if time_index is not None:
+            self.time_marks = get_time_mark(time_index.to_numpy(), 1, freq)
 
     def __len__(self) -> int:
         return len(self.indices)
@@ -228,44 +185,39 @@ class _IndexedWindowDataset(Dataset):
         y = self.values[
             index + self.seq_len : index + self.seq_len + self.pred_len
         ]
-        return (
+        result = (
             torch.tensor(index, dtype=torch.long),
             torch.from_numpy(x.copy()),
             torch.from_numpy(y.copy()),
         )
+        if self.time_marks is not None:
+            enc_mark = self.time_marks[index : index + self.seq_len]
+            dec_start = index + self.seq_len - self.label_len
+            dec_mark = self.time_marks[dec_start : index + self.seq_len + self.pred_len]
+            result = result + (
+                torch.from_numpy(enc_mark.copy()),
+                torch.from_numpy(dec_mark.copy()),
+            )
+        return result
 
 
 class DLinearMemory(ModelBase):
     """TFB adapter for DLinear with a parallel multivariate Memory branch."""
 
     MODEL_NAME = "DLinearMemory"
-    memory_VARIANT = "global"
     TRAINING_MODE = "joint"
     FUSION_MODE = "learned"
     BACKBONE_CLASS = DLinear
     MODEL_CLASS = DLinearMemoryModel
-    BASE_DEBUG_NAME = "dlinear_only"
 
     def __init__(self, **kwargs):
-        configured_variant = kwargs.get("memory_variant", self.memory_VARIANT)
-        if configured_variant != self.memory_VARIANT:
-            raise ValueError(
-                f"{self.MODEL_NAME} requires memory_variant={self.memory_VARIANT!r}, "
-                f"got {configured_variant!r}."
-            )
-        if self.memory_VARIANT == "same_channel":
-            kwargs.setdefault("memory_memory_selection", "stratified_medoid")
-        kwargs["memory_variant"] = self.memory_VARIANT
+        kwargs.setdefault("memory_memory_selection", "stratified_medoid")
         kwargs["memory_training_mode"] = self.TRAINING_MODE
         kwargs["memory_fusion_mode"] = self.FUSION_MODE
         self.config = _Config(**kwargs)
         self.model: DLinearMemoryModel | nn.DataParallel | None = None
         self.check_point = None
         self.scaler: StandardScaler | None = None
-        self._debug_scaler: StandardScaler | None = None
-        self._debug_predictions: dict[str, _PredictionSpool] = {}
-        self._debug_spool_root: Path | None = None
-        self._debug_branch_metrics: dict[str, object] = {}
         self._backbone_checkpoint_used = False
         self._training_checkpoint_signature: str | None = None
 
@@ -381,7 +333,7 @@ class DLinearMemory(ModelBase):
     def _backbone_checkpoint_metadata(self, train_data: pd.DataFrame) -> dict:
         config = {}
         for name, value in vars(self.config).items():
-            # Retrieval/fusion variants must share the same frozen Backbone.
+            # Retrieval branches share the same frozen Backbone.
             # Keep only Backbone-training configuration in this signature;
             # multiscale Geometry controls belong to the outer retrieval branch.
             if (
@@ -420,13 +372,8 @@ class DLinearMemory(ModelBase):
         }
 
     @staticmethod
-    def _backbone_config_compatible(left: dict, right: dict) -> bool:
-        """Compare only fields that affect frozen Backbone weights.
-
-        Older checkpoints included retrieval-branch controls in their metadata.
-        Those controls must not prevent Exact Geometry and a Geometry variant from
-        sharing the same frozen Backbone.
-        """
+    def _backbone_config_matches(left: dict, right: dict) -> bool:
+        """Compare the exact configuration that produced the backbone weights."""
         ignored_prefixes = ("Geometry_multiscale_", "coreg_")
         ignored_names = {
             "memory_seed",
@@ -438,12 +385,6 @@ class DLinearMemory(ModelBase):
             "Geometry_stream_rows",
         }
 
-        # A subset of legacy DLinear checkpoints predates these two metadata
-        # fields.  They are constructor defaults and do not alter the saved
-        # Backbone state tensor shapes; treat an absent legacy field as
-        # compatible while retaining exact matching for all other parameters.
-        legacy_optional = {"period_len", "station_lr"}
-
         def filtered(config: dict) -> dict:
             return {
                 key: value
@@ -454,10 +395,6 @@ class DLinearMemory(ModelBase):
 
         left_filtered = filtered(left)
         right_filtered = filtered(right)
-        for key in legacy_optional:
-            if key not in left_filtered or key not in right_filtered:
-                left_filtered.pop(key, None)
-                right_filtered.pop(key, None)
         return left_filtered == right_filtered
 
     def _backbone_checkpoint_path(self, metadata: dict) -> Path | None:
@@ -475,27 +412,7 @@ class DLinearMemory(ModelBase):
         checkpoint_path = self._backbone_checkpoint_path(metadata)
         if checkpoint_path is None:
             return False
-        candidate_paths = []
-        if checkpoint_path.exists():
-            candidate_paths.append(checkpoint_path)
-        backbone_name = self.BACKBONE_CLASS.__name__.replace("MemoryBackbone", "")
-        candidate_paths.extend(
-            sorted(
-                checkpoint_path.parent.glob(
-                    f"{backbone_name}_pl{self.config.pred_len}_*.pt"
-                )
-            )
-        )
-        # Some canonical archives retain the legacy task-index prefix.
-        # Treat these as read-only candidates while still enforcing the
-        # exact metadata checks below.
-        candidate_paths.extend(
-            sorted(
-                checkpoint_path.parent.glob(
-                    f"00_{backbone_name}_pl{self.config.pred_len}_*.pt"
-                )
-            )
-        )
+        candidate_paths = [checkpoint_path] if checkpoint_path.exists() else []
         payload = None
         mismatch_reasons = []
         for candidate in candidate_paths:
@@ -505,7 +422,7 @@ class DLinearMemory(ModelBase):
                 "backbone_class": loaded_metadata.get("backbone_class") == metadata["backbone_class"],
                 "data_shape": loaded_metadata.get("data_shape") == metadata["data_shape"],
                 "data_hash": loaded_metadata.get("data_hash") == metadata["data_hash"],
-                "config": self._backbone_config_compatible(loaded_metadata.get("config", {}), metadata["config"]),
+                "config": self._backbone_config_matches(loaded_metadata.get("config", {}), metadata["config"]),
             }
             if all(checks.values()):
                 payload = loaded
@@ -518,7 +435,7 @@ class DLinearMemory(ModelBase):
             }
             mismatch_reasons.append({"path": str(candidate), "failed": [key for key, ok in checks.items() if not ok], "config_diff": diff})
         if payload is None:
-            logger.warning("No compatible Memory Backbone checkpoint; candidates=%s", mismatch_reasons)
+            logger.warning("No matching Memory Backbone checkpoint; candidates=%s", mismatch_reasons)
             return False
         self._unwrap_model().backbone.load_state_dict(payload["backbone_state"])
         logger.info("Loaded Memory Backbone checkpoint: %s", checkpoint_path)
@@ -583,6 +500,9 @@ class DLinearMemory(ModelBase):
             int(self.config.seq_len),
             int(self.config.pred_len),
             indices=indices,
+            time_index=data.index,
+            freq=str(self.config.freq),
+            label_len=int(self.config.label_len),
         )
         if len(dataset) <= 0:
             raise ValueError(
@@ -601,10 +521,10 @@ class DLinearMemory(ModelBase):
         )
 
     def _fit_scaler(self, train_data: pd.DataFrame) -> pd.DataFrame:
-        self._debug_scaler = StandardScaler().fit(train_data.values)
+        fitted_scaler = StandardScaler().fit(train_data.values)
         if bool(self.config.norm):
-            self.scaler = self._debug_scaler
-            values = self.scaler.transform(train_data.values)
+            self.scaler = fitted_scaler
+            values = fitted_scaler.transform(train_data.values)
             return pd.DataFrame(values, index=train_data.index, columns=train_data.columns)
         self.scaler = None
         return train_data
@@ -680,8 +600,18 @@ class DLinearMemory(ModelBase):
         self,
         batch_x: torch.Tensor,
         mode: str,
+        batch_x_mark: torch.Tensor | None = None,
+        batch_y_mark: torch.Tensor | None = None,
     ) -> tuple[torch.Tensor, torch.Tensor]:
-        prediction = self._unwrap_model().backbone(batch_x, None, None, None)
+        x_dec = None
+        if batch_y_mark is not None:
+            label_len = max(0, batch_y_mark.shape[1] - int(self.config.pred_len))
+            history = batch_x[:, -label_len:, :] if label_len else batch_x[:, :0, :]
+            x_dec = torch.cat(
+                [history, batch_x.new_zeros(batch_x.shape[0], int(self.config.pred_len), batch_x.shape[2])],
+                dim=1,
+            )
+        prediction = self._unwrap_model().backbone(batch_x, batch_x_mark, x_dec, batch_y_mark)
         return prediction, prediction.new_zeros(())
 
     def _stage_output_and_loss(
@@ -692,11 +622,13 @@ class DLinearMemory(ModelBase):
         criterion: nn.Module,
         loss_mode: str,
         mode: str,
+        batch_x_mark: torch.Tensor | None = None,
+        batch_y_mark: torch.Tensor | None = None,
     ) -> tuple[torch.Tensor, dict[str, float]]:
         model = self._unwrap_model()
         if loss_mode == "base":
             base_pred, additional_loss = self._forward_base_for_training(
-                batch_x, mode
+                batch_x, mode, batch_x_mark, batch_y_mark
             )
             base_loss = self._compute_loss(base_pred, batch_y, criterion)
             loss = base_loss + additional_loss
@@ -710,6 +642,8 @@ class DLinearMemory(ModelBase):
             index,
             mode=mode,
             return_branches=True,
+            x_mark_enc=batch_x_mark,
+            x_mark_dec=batch_y_mark,
         )
         fused_loss = self._compute_loss(fused, batch_y, criterion)
         base_loss = self._compute_loss(base_pred, batch_y, criterion)
@@ -732,7 +666,6 @@ class DLinearMemory(ModelBase):
         valid_loader: DataLoader | None,
         criterion: nn.Module,
         device: torch.device,
-        smoke_limit: int | None,
         *,
         stage_name: str,
         loss_mode: str,
@@ -770,14 +703,17 @@ class DLinearMemory(ModelBase):
             epoch_start = time.perf_counter()
             train_losses = []
             component_losses: dict[str, list[float]] = {}
-            for batch_idx, (index, batch_x, batch_y) in enumerate(train_loader):
-                if smoke_limit is not None and batch_idx >= smoke_limit:
-                    break
+            for batch in train_loader:
+                index, batch_x, batch_y = batch[:3]
+                batch_x_mark = batch[3] if len(batch) > 3 else None
+                batch_y_mark = batch[4] if len(batch) > 4 else None
                 batch_x = batch_x.to(device)
                 batch_y = batch_y.to(device)
                 optimizer.zero_grad()
                 loss, components = self._stage_output_and_loss(
-                    batch_x, batch_y, index, criterion, loss_mode, "train"
+                    batch_x, batch_y, index, criterion, loss_mode, "train",
+                    batch_x_mark.to(device) if batch_x_mark is not None else None,
+                    batch_y_mark.to(device) if batch_y_mark is not None else None,
                 )
                 loss.backward()
                 optimizer.step()
@@ -802,9 +738,7 @@ class DLinearMemory(ModelBase):
             )
 
             if valid_loader is not None:
-                valid_loss = self._validate_stage(
-                    valid_loader, criterion, device, smoke_limit, loss_mode
-                )
+                valid_loss = self._validate_stage(valid_loader, criterion, device, loss_mode)
                 if early_stopping(valid_loss, self.model):
                     best_state = copy.deepcopy(self.model.state_dict())
                 if early_stopping.early_stop:
@@ -842,15 +776,15 @@ class DLinearMemory(ModelBase):
         loader: DataLoader,
         criterion: nn.Module,
         device: torch.device,
-        smoke_limit: int | None,
         loss_mode: str,
     ) -> float:
         self.model.eval()
         losses = []
         with torch.no_grad():
-            for batch_idx, (index, batch_x, batch_y) in enumerate(loader):
-                if smoke_limit is not None and batch_idx >= smoke_limit:
-                    break
+            for batch in loader:
+                index, batch_x, batch_y = batch[:3]
+                batch_x_mark = batch[3] if len(batch) > 3 else None
+                batch_y_mark = batch[4] if len(batch) > 4 else None
                 loss, _ = self._stage_output_and_loss(
                     batch_x.to(device),
                     batch_y.to(device),
@@ -858,6 +792,8 @@ class DLinearMemory(ModelBase):
                     criterion,
                     loss_mode,
                     "valid",
+                    batch_x_mark.to(device) if batch_x_mark is not None else None,
+                    batch_y_mark.to(device) if batch_y_mark is not None else None,
                 )
                 losses.append(float(loss.cpu().item()))
         self._set_stage_module_modes()
@@ -875,8 +811,6 @@ class DLinearMemory(ModelBase):
     ) -> "DLinearMemory":
         if covariates and covariates.get("exog") is not None:
             raise ValueError("DLinearMemory currently accepts endogenous series only.")
-        self._install_debug_spools()
-        self._debug_branch_metrics = {}
         self._update_data_dims(train_valid_data)
 
         train_data, valid_data = train_val_split(
@@ -893,8 +827,7 @@ class DLinearMemory(ModelBase):
             and name not in {
                 "memory_training_checkpoint_root",
                 # Execution-only batching does not affect trained weights.
-                # Excluding these also preserves compatibility with existing
-                # complete checkpoints created before the split was added.
+                # It is therefore excluded from the model-training signature.
                 "memory_valid_batch_size",
                 "memory_eval_runtime_batch_size",
             }
@@ -919,9 +852,6 @@ class DLinearMemory(ModelBase):
 
         device = get_device()
         self._unwrap_model().prepare_memory(train_data.values.astype(np.float32), device)
-        if os.environ.get("memory_CACHE_WARMUP_ONLY") == "1":
-            logger.info("Memory cache warm-up complete; cache-only run exiting.")
-            raise SystemExit(0)
         self.model.to(device)
 
         base_train_loader = self._build_loader(
@@ -959,8 +889,6 @@ class DLinearMemory(ModelBase):
             else None
         )
         criterion = self._criterion()
-        smoke_limit = _smoke_max_batches()
-
         if self.TRAINING_MODE in {"joint"}:
             self._set_trainable_modules(backbone=True, retrieval=True, fusion=True)
             self.check_point = self._train_stage(
@@ -968,7 +896,6 @@ class DLinearMemory(ModelBase):
                 memory_valid_loader,
                 criterion,
                 device,
-                smoke_limit,
                 stage_name=self.TRAINING_MODE,
                 loss_mode=self.TRAINING_MODE,
             )
@@ -997,14 +924,10 @@ class DLinearMemory(ModelBase):
                     base_valid_loader,
                     criterion,
                     device,
-                    smoke_limit,
                     stage_name="base_pretrain",
                     loss_mode="base",
                 )
                 self._save_backbone_checkpoint(train_data)
-            if os.environ.get("memory_PRETRAIN_BACKBONE_ONLY") == "1":
-                logger.info("Memory Backbone checkpoint ready; pretrain-only run complete.")
-                raise SystemExit(0)
             self._set_trainable_modules(
                 backbone=False,
                 retrieval=True,
@@ -1015,7 +938,6 @@ class DLinearMemory(ModelBase):
                 memory_valid_loader,
                 criterion,
                 device,
-                smoke_limit,
                 stage_name="frozen_base_fusion",
                 loss_mode="joint",
             )
@@ -1029,15 +951,19 @@ class DLinearMemory(ModelBase):
         loader: DataLoader,
         criterion: nn.Module,
         device: torch.device,
-        smoke_limit: int | None,
     ) -> float:
         self.model.eval()
         losses = []
         with torch.no_grad():
-            for batch_idx, (index, batch_x, batch_y) in enumerate(loader):
-                if smoke_limit is not None and batch_idx >= smoke_limit:
-                    break
-                output = self.model(batch_x.to(device), index, mode="valid")
+            for batch in loader:
+                index, batch_x, batch_y = batch[:3]
+                batch_x_mark = batch[3] if len(batch) > 3 else None
+                batch_y_mark = batch[4] if len(batch) > 4 else None
+                output = self.model(
+                    batch_x.to(device), index, mode="valid",
+                    x_mark_enc=batch_x_mark.to(device) if batch_x_mark is not None else None,
+                    x_mark_dec=batch_y_mark.to(device) if batch_y_mark is not None else None,
+                )
                 losses.append(
                     float(
                         self._compute_loss(output, batch_y.to(device), criterion)
@@ -1050,7 +976,12 @@ class DLinearMemory(ModelBase):
             raise RuntimeError("DLinearMemory validation processed no batches.")
         return float(np.mean(losses))
 
-    def _predict_batch(self, input_values: np.ndarray) -> np.ndarray:
+    def _predict_batch(
+        self,
+        input_values: np.ndarray,
+        input_marks: np.ndarray | None = None,
+        target_marks: np.ndarray | None = None,
+    ) -> np.ndarray:
         if self.model is None:
             raise RuntimeError("Call forecast_fit before forecasting.")
         if self.check_point is not None:
@@ -1066,21 +997,13 @@ class DLinearMemory(ModelBase):
                        if getattr(self, "_last_query_starts", None) is not None else None),
                 mode="test",
                 return_branches=True,
+                x_mark_enc=(torch.as_tensor(input_marks, dtype=torch.float32, device=device)
+                            if input_marks is not None else None),
+                x_mark_dec=(torch.as_tensor(target_marks, dtype=torch.float32, device=device)
+                            if target_marks is not None else None),
             )
         self._release_retrieval_host_cache()
-        if not self.config.memory_collect_branch_debug:
-            return self._inverse(output.detach().cpu().numpy())
-        branch_outputs = {
-            self.BASE_DEBUG_NAME: base_pred,
-            "retrieval_only": retrieval_pred,
-            "fused": output,
-        }
-        inversed = {}
-        for name, prediction in branch_outputs.items():
-            values = self._inverse(prediction.detach().cpu().numpy())
-            self._debug_predictions[name].append(values)
-            inversed[name] = values
-        return inversed["fused"]
+        return self._inverse(output.detach().cpu().numpy())
 
     def forecast(
         self,
@@ -1097,7 +1020,17 @@ class DLinearMemory(ModelBase):
             )
         transformed = self._transform_df(series)
         input_values = transformed.iloc[-self.config.seq_len :].values.astype(np.float32)
-        return self._predict_batch(input_values[None, ...])[0]
+        marks = get_time_mark(
+            series.index[-self.config.seq_len :].to_numpy(), 1, str(self.config.freq)
+        )[None, ...]
+        future_index = pd.date_range(
+            series.index[-1] + (series.index[-1] - series.index[-2]),
+            periods=int(self.config.pred_len),
+            freq=str(self.config.freq),
+        )
+        dec_index = series.index[-int(self.config.label_len) :].append(future_index)
+        dec_marks = get_time_mark(dec_index.to_numpy(), 1, str(self.config.freq))[None, ...]
+        return self._predict_batch(input_values[None, ...], marks, dec_marks)[0]
 
     def batch_forecast(self, horizon: int, batch_maker: BatchMaker, **kwargs) -> np.ndarray:
         if int(horizon) != int(self.config.pred_len):
@@ -1116,249 +1049,27 @@ class DLinearMemory(ModelBase):
             input_values = self.scaler.transform(
                 input_values.reshape(-1, shape[-1])
             ).reshape(shape)
-        return self._predict_batch(input_values)
-
-    def reset_debug_summary(self) -> None:
-        self._install_debug_spools()
-        self._debug_branch_metrics = {}
-        if self.model is not None:
-            self._unwrap_model().reset_debug_summary()
-
-    def _cleanup_debug_spools(self) -> None:
-        if self._debug_spool_root is not None:
-            shutil.rmtree(self._debug_spool_root, ignore_errors=True)
-        self._debug_spool_root = None
-
-    def _install_debug_spools(self) -> None:
-        self._cleanup_debug_spools()
-        if not self.config.memory_collect_branch_debug:
-            self._debug_predictions = {}
-            return
-        configured_root = getattr(self.config, "coreg_spool_root", None)
-        root = (Path(configured_root) / "memory_debug" if configured_root
-                else Path(tempfile.mkdtemp(prefix="tfb_memory_debug_")))
-        root.mkdir(parents=True, exist_ok=True)
-        self._debug_spool_root = root
-        self._debug_predictions = {
-            name: _PredictionSpool(root / f"{name}.float32")
-            for name in (self.BASE_DEBUG_NAME, "retrieval_only", "fused")
-        }
-
-    def update_debug_targets(
-        self,
-        targets: np.ndarray,
-        *,
-        window_starts: list[int] | np.ndarray | None = None,
-    ) -> None:
-        if not self.config.memory_collect_branch_debug:
-            return
-        targets = np.asarray(targets)
-        metrics: dict[str, object] = {}
-        try:
-            for name, spool in self._debug_predictions.items():
-                if not spool or spool.sample_shape is None:
-                    raise RuntimeError(f"No cached {name} predictions for branch diagnostics.")
-                prediction_shape = (spool.count, *spool.sample_shape)
-                if prediction_shape != targets.shape:
-                    raise RuntimeError(
-                        f"{name} prediction shape {prediction_shape} != target shape "
-                        f"{targets.shape}."
+        timestamps = input_data.get("time_stamps")
+        input_marks = target_marks = None
+        if timestamps is not None:
+            stamp_array = np.asarray(timestamps)
+            if stamp_array.ndim == 2 and stamp_array.shape[1] > 0:
+                input_stamp_array = stamp_array[:, : self.config.seq_len]
+                target_stamp_array = stamp_array[:, self.config.seq_len :]
+                if input_stamp_array.shape[1] > 0:
+                    input_marks = get_time_mark(
+                        input_stamp_array, 1, str(self.config.freq)
                     )
-                self._accumulate_debug_metrics(name, spool, targets, metrics)
-            self._debug_branch_metrics = metrics
-            self._persist_window_debug_artifact(targets, window_starts)
-        finally:
-            self._cleanup_debug_spools()
-
-    def _persist_window_debug_artifact(
-        self,
-        targets: np.ndarray,
-        window_starts: list[int] | np.ndarray | None,
-    ) -> None:
-        """Persist the complete rolling-window branch predictions for interpretation.
-
-        The branch spools are already float32 and disk-backed.  Copying them
-        into the run-owned artifact directory preserves every evaluated window
-        without materializing all branch predictions in Python memory.
-        """
-        configured_root = getattr(self.config, "coreg_window_debug_root", None)
-        if not configured_root:
-            return
-        root = Path(configured_root)
-        root.mkdir(parents=True, exist_ok=True)
-        starts = np.asarray(
-            window_starts if window_starts is not None else np.arange(len(targets)),
-            dtype=np.int64,
-        )
-        if starts.shape != (len(targets),):
-            raise ValueError(
-                f"window_starts shape {starts.shape} does not match targets {targets.shape}."
-            )
-        np.save(root / "targets.npy", np.ascontiguousarray(targets, dtype=np.float32))
-        np.save(root / "window_starts.npy", starts)
-        branches = {}
-        for name, spool in self._debug_predictions.items():
-            destination = root / f"{name}.float32"
-            shutil.copyfile(spool.path, destination)
-            branches[name] = {
-                "path": destination.name,
-                "count": int(spool.count),
-                "sample_shape": list(spool.sample_shape or ()),
-                "dtype": "float32",
-            }
-        metadata = {
-            "schema": "rolegeo_window_debug_v1",
-            "window_count": int(len(targets)),
-            "target_shape": list(targets.shape),
-            "window_starts": "window_starts.npy",
-            "targets": "targets.npy",
-            "branches": branches,
-        }
-        (root / "metadata.json").write_text(
-            json.dumps(metadata, ensure_ascii=False, indent=2), encoding="utf-8"
-        )
-
-    def _accumulate_debug_metrics(
-        self,
-        name: str,
-        spool: _PredictionSpool,
-        targets: np.ndarray,
-        metrics: dict[str, object],
-    ) -> None:
-            prediction_shape = (spool.count, *spool.sample_shape)
-            if prediction_shape != targets.shape:
-                raise RuntimeError(
-                    f"{name} prediction shape {prediction_shape} != target shape "
-                    f"{targets.shape}."
-                )
-            segment_count = int(self.config.memory_debug_horizon_segments)
-            if segment_count < 0:
-                raise ValueError("memory_debug_horizon_segments must be non-negative.")
-            if segment_count > prediction_shape[1]:
-                raise ValueError(
-                    "memory_debug_horizon_segments cannot exceed the prediction length."
-                )
-            segments = [
-                (
-                    int(index * prediction_shape[1] // segment_count),
-                    int((index + 1) * prediction_shape[1] // segment_count),
-                )
-                for index in range(segment_count)
-            ]
-            channels = int(prediction_shape[-1])
-            squared_sum = absolute_sum = 0.0
-            normalized_squared_sum = normalized_absolute_sum = 0.0
-            squared_by_channel = np.zeros(channels, dtype=np.float64)
-            absolute_by_channel = np.zeros(channels, dtype=np.float64)
-            normalized_squared_by_channel = np.zeros(channels, dtype=np.float64)
-            segment_sums = np.zeros((segment_count, 4), dtype=np.float64)
-            predictions = spool.open()
-            chunk_size = 8
-            for start in range(0, prediction_shape[0], chunk_size):
-                stop = min(start + chunk_size, prediction_shape[0])
-                prediction = np.asarray(predictions[start:stop], dtype=np.float64)
-                target = np.asarray(targets[start:stop], dtype=np.float64)
-                error = prediction - target
-                squared = np.square(error)
-                absolute = np.abs(error)
-                squared_sum += float(np.sum(squared, dtype=np.float64))
-                absolute_sum += float(np.sum(absolute, dtype=np.float64))
-                squared_by_channel += np.sum(squared, axis=(0, 1), dtype=np.float64)
-                absolute_by_channel += np.sum(absolute, axis=(0, 1), dtype=np.float64)
-
-                if self._debug_scaler is not None:
-                    normalized_prediction = self._debug_scaler.transform(
-                        prediction.reshape(-1, channels)
-                    ).reshape(prediction.shape)
-                    normalized_target = self._debug_scaler.transform(
-                        target.reshape(-1, channels)
-                    ).reshape(target.shape)
-                    normalized_error = normalized_prediction - normalized_target
-                else:
-                    normalized_error = error
-                normalized_squared = np.square(normalized_error)
-                normalized_absolute = np.abs(normalized_error)
-                normalized_squared_sum += float(
-                    np.sum(normalized_squared, dtype=np.float64)
-                )
-                normalized_absolute_sum += float(
-                    np.sum(normalized_absolute, dtype=np.float64)
-                )
-                normalized_squared_by_channel += np.sum(
-                    normalized_squared, axis=(0, 1), dtype=np.float64
-                )
-                for index, (start, end) in enumerate(segments):
-                    segment_sums[index] += (
-                        np.sum(squared[:, start:end], dtype=np.float64),
-                        np.sum(absolute[:, start:end], dtype=np.float64),
-                        np.sum(normalized_squared[:, start:end], dtype=np.float64),
-                        np.sum(normalized_absolute[:, start:end], dtype=np.float64),
+                if target_stamp_array.shape[1] > 0:
+                    target_marks = get_time_mark(
+                        target_stamp_array, 1, str(self.config.freq)
                     )
-
-            element_count = int(np.prod(prediction_shape))
-            channel_count = int(prediction_shape[0] * prediction_shape[1])
-            metrics[f"{name}_mse"] = squared_sum / element_count
-            metrics[f"{name}_mae"] = absolute_sum / element_count
-            metrics[f"{name}_mse_by_channel"] = (
-                squared_by_channel / channel_count
-            ).tolist()
-            metrics[f"{name}_mae_by_channel"] = (
-                absolute_by_channel / channel_count
-            ).tolist()
-            metrics[f"{name}_mse_norm"] = normalized_squared_sum / element_count
-            metrics[f"{name}_mae_norm"] = normalized_absolute_sum / element_count
-            metrics[f"{name}_mse_norm_by_channel"] = (
-                normalized_squared_by_channel / channel_count
-            ).tolist()
-            if segment_count:
-                metrics[f"{name}_horizon_segments"] = [
-                    {
-                        "start": start,
-                        "end": end,
-                        "mse": float(segment_sums[index, 0] / count),
-                        "mae": float(segment_sums[index, 1] / count),
-                        "mse_norm": float(segment_sums[index, 2] / count),
-                        "mae_norm": float(segment_sums[index, 3] / count),
-                    }
-                    for index, (start, end) in enumerate(segments)
-                    for count in [
-                        int(prediction_shape[0] * (end - start) * channels)
-                    ]
-                ]
-            del predictions
-
-    def get_debug_summary(self) -> dict:
-        if self.model is None:
-            return {}
-        summary = self._unwrap_model().get_debug_summary()
-        summary["memory_training_mode"] = self.TRAINING_MODE
-        summary["memory_backbone_checkpoint_used"] = bool(
-            self._backbone_checkpoint_used
-        )
-        summary["memory_base_batch_size"] = int(self.config.memory_base_batch_size)
-        summary["memory_train_batch_size"] = int(self.config.memory_train_batch_size)
-        summary["memory_valid_batch_size"] = int(self.config.memory_valid_batch_size)
-        summary["memory_eval_batch_size_configured"] = int(
-            self.config.memory_eval_batch_size
-        )
-        summary["memory_eval_batch_size"] = int(
-            self.config.memory_eval_runtime_batch_size
-        )
-        summary["memory_train_window_ratio"] = float(
-            self.config.memory_train_window_ratio
-        )
-        summary["memory_collect_branch_debug"] = bool(
-            self.config.memory_collect_branch_debug
-        )
-        summary.update(self._debug_branch_metrics)
-        return summary
-
+        return self._predict_batch(input_values, input_marks, target_marks)
 
 class DLinearSameChannelMemoryFrozenBase(DLinearMemory):
     """Pretrained frozen DLinear with learned Memory fusion."""
 
     MODEL_NAME = "DLinearSameChannelMemoryFrozenBase"
-    memory_VARIANT = "same_channel"
     TRAINING_MODE = "frozen_base_fusion"
 
 
@@ -1366,50 +1077,51 @@ class PatchTSTSameChannelMemoryFrozenBase(DLinearMemory):
     """Pretrained frozen PatchTST with same-channel learned Memory fusion."""
 
     MODEL_NAME = "PatchTSTSameChannelMemoryFrozenBase"
-    memory_VARIANT = "same_channel"
     TRAINING_MODE = "frozen_base_fusion"
     BACKBONE_CLASS = PatchTST
-    BASE_DEBUG_NAME = "patchtst_only"
 
 
 class PatchMLPSameChannelMemoryFrozenBase(DLinearMemory):
     """Pretrained frozen PatchMLP with same-channel learned Memory fusion."""
 
     MODEL_NAME = "PatchMLPSameChannelMemoryFrozenBase"
-    memory_VARIANT = "same_channel"
     TRAINING_MODE = "frozen_base_fusion"
     BACKBONE_CLASS = PatchMLPModel
-    BASE_DEBUG_NAME = "patchmlp_only"
 
 
 class AmplifierSameChannelMemoryFrozenBase(DLinearMemory):
     """Pretrained frozen Amplifier with same-channel learned Memory fusion."""
 
     MODEL_NAME = "AmplifierSameChannelMemoryFrozenBase"
-    memory_VARIANT = "same_channel"
     TRAINING_MODE = "frozen_base_fusion"
     BACKBONE_CLASS = AmplifierModel
-    BASE_DEBUG_NAME = "amplifier_only"
+
+    def __init__(self, **kwargs):
+        amplifier_defaults = {
+            "hidden_size": 128,
+            "SCI": 0,
+            "embed": "timeF",
+            "output_attention": 0,
+        }
+        for key, value in amplifier_defaults.items():
+            kwargs.setdefault(key, value)
+        super().__init__(**kwargs)
 
 
 class MICNSameChannelMemoryFrozenBase(DLinearMemory):
     """Pretrained frozen MICN with same-channel learned Memory fusion."""
 
     MODEL_NAME = "MICNSameChannelMemoryFrozenBase"
-    memory_VARIANT = "same_channel"
     TRAINING_MODE = "frozen_base_fusion"
     BACKBONE_CLASS = MICNMemoryBackbone
-    BASE_DEBUG_NAME = "micn_only"
 
 
 class xPatchSameChannelMemoryFrozenBase(DLinearMemory):
     """Pretrained frozen xPatch with same-channel learned Memory fusion."""
 
     MODEL_NAME = "xPatchSameChannelMemoryFrozenBase"
-    memory_VARIANT = "same_channel"
     TRAINING_MODE = "frozen_base_fusion"
     BACKBONE_CLASS = xPatchMemoryBackbone
-    BASE_DEBUG_NAME = "xpatch_only"
 
     def __init__(self, **kwargs):
         xpatch_defaults = {
@@ -1455,10 +1167,5 @@ class iTransformerSameChannelMemoryFrozenBase(DLinearMemory):
     """Pretrained frozen iTransformer with learned Memory fusion."""
 
     MODEL_NAME = "iTransformerSameChannelMemoryFrozenBase"
-    memory_VARIANT = "same_channel"
     TRAINING_MODE = "frozen_base_fusion"
     BACKBONE_CLASS = iTransformer
-    BASE_DEBUG_NAME = "itransformer_only"
-
-
-

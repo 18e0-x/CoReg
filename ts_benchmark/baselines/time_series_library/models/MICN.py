@@ -253,6 +253,16 @@ class MICN(nn.Module):
         seasonal_init_dec = torch.cat(
             [seasonal_init_enc[:, -self.seq_len :, :], zeros], dim=1
         )
+        if x_mark_dec is not None and x_mark_dec.shape[1] != seasonal_init_dec.shape[1]:
+            if x_mark_enc is None:
+                raise ValueError(
+                    "MICN requires encoder time marks when decoder marks do not "
+                    "cover the full decoder input."
+                )
+            future_marks = x_mark_dec[:, -self.pred_len :, :]
+            x_mark_dec = torch.cat(
+                [x_mark_enc[:, -self.seq_len :, :], future_marks], dim=1
+            )
         dec_out = self.dec_embedding(seasonal_init_dec, x_mark_dec)
         dec_out = self.conv_trans(dec_out)
         dec_out = dec_out[:, -self.pred_len :, :] + trend[:, -self.pred_len :, :]

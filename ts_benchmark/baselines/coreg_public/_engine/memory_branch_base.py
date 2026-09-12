@@ -192,7 +192,7 @@ class MultivariateMemoryBranch(nn.Module):
         return F.normalize(self.encoder(x), dim=-1)
 
     @staticmethod
-    def _metadata_compatible(actual: dict[str, Any], expected: dict[str, Any]) -> bool:
+    def _metadata_matches(actual: dict[str, Any], expected: dict[str, Any]) -> bool:
         for key, value in expected.items():
             if key == "version" or key.startswith("relational_predictive_contrast_"):
                 continue
@@ -680,30 +680,14 @@ class MultivariateMemoryBranch(nn.Module):
             )
         cache_path = self.cache_root / cache_name
         medoid_cache_path = self.cache_root / medoid_cache_name
-        external_stratified_path = None
-        if self.encoder_cache_root is not None:
-            external_stratified_path = self.encoder_cache_root / medoid_cache_name.replace(
-                f"_seed{self.seed}.pt",
-                f"_selstratified_medoid_seed{self.seed}.pt",
-            )
         self.cache_path = str(cache_path.resolve())
 
-        legacy_metadata = dict(metadata)
-        legacy_metadata.pop("temporal_coverage_anchors")
         medoid_metadata = dict(metadata)
         medoid_metadata.pop("memory_selection", None)
-        medoid_legacy_metadata = dict(medoid_metadata)
-        medoid_legacy_metadata.pop("temporal_coverage_anchors")
-        legacy_name = (
-            f"{digest}_sl{self.seq_len}_pl{self.pred_len}_c{self.channels}_"
-            f"d{self.embedding_dim}_m{self.gmb_size}_scope{self.retrieval_scope}_"
-            f"seed{self.seed}.pt"
-        )
-        legacy_path = self.cache_root / legacy_name
 
         if cache_path.exists():
             payload = torch.load(cache_path, map_location="cpu")
-            if not self._metadata_compatible(payload.get("metadata", {}), metadata):
+            if not self._metadata_matches(payload.get("metadata", {}), metadata):
                 raise ValueError(f"Memory cache metadata mismatch: {cache_path}")
             self.encoder.load_state_dict(payload["encoder_state"])
             self.memory_keys = payload["memory_keys"].float().contiguous()
@@ -728,30 +712,11 @@ class MultivariateMemoryBranch(nn.Module):
             ):
                 encoder_cache_path = medoid_cache_path
                 encoder_cache_metadata = medoid_metadata
-            elif (
-                external_stratified_path is not None
-                and external_stratified_path.exists()
-            ):
-                encoder_cache_path = external_stratified_path
-                encoder_cache_metadata = dict(metadata)
-                encoder_cache_metadata["memory_selection"] = "stratified_medoid"
-            elif (
-                self.train_window_ratio == 1.0
-                and self.temporal_coverage_anchors > 0
-                and legacy_path.exists()
-            ):
-                encoder_cache_path = legacy_path
-                encoder_cache_metadata = (
-                    medoid_legacy_metadata
-                    if self.memory_selection
-                    in {"uniform", "stratified_medoid", "information_arc"}
-                    else legacy_metadata
-                )
             if encoder_cache_path is not None:
                 encoder_payload = torch.load(encoder_cache_path, map_location="cpu")
                 payload_metadata = encoder_payload.get("metadata", {})
                 expected_metadata = dict(encoder_cache_metadata)
-                if not self._metadata_compatible(payload_metadata, expected_metadata):
+                if not self._metadata_matches(payload_metadata, expected_metadata):
                     raise ValueError(
                         f"Memory encoder cache metadata mismatch: {encoder_cache_path}"
                     )
@@ -800,33 +765,6 @@ class MultivariateMemoryBranch(nn.Module):
         self.encoder.eval()
         self._prepared = True
 
-    def _save_retrieval_trace(self, x_enc, scale_indices, scale_scores, query_starts=None) -> None:
-        """Persist exact Top-K identities/scores for a bounded test batch."""
-        if not self._retrieval_trace_dir or not scale_indices or self._retrieval_trace_batch >= 4:
-            return
-        indices = scale_indices[-1]
-        scores = scale_scores[-1] if scale_scores else None
-        rows = min(int(indices.shape[0]), 256)
-        query_matrix = x_enc.permute(0, 2, 1).reshape(-1, x_enc.shape[1])
-        trace_dir = Path(self._retrieval_trace_dir)
-        trace_dir.mkdir(parents=True, exist_ok=True)
-        payload = {
-            "query_history": query_matrix[:rows].detach().to(dtype=torch.float32).cpu().numpy(),
-            "query_channels": (torch.arange(self.channels, device=x_enc.device)
-                               .unsqueeze(0).expand(x_enc.shape[0], -1)
-                               .reshape(-1)[:rows].cpu().numpy()),
-            "neighbor_indices": indices[:rows].detach().cpu().numpy(),
-            "neighbor_starts": self.memory_starts[indices[:rows]].detach().cpu().numpy(),
-            "neighbor_channels": self.memory_channels[indices[:rows]].detach().cpu().numpy(),
-            "neighbor_future": self.memory_future[indices[:rows]].detach().to(dtype=torch.float32).cpu().numpy(),
-        }
-        if query_starts is not None:
-            payload["query_starts"] = query_starts.unsqueeze(1).expand(-1, self.channels).reshape(-1)[:rows].detach().cpu().numpy()
-        if scores is not None:
-            payload["neighbor_scores"] = scores[:rows].detach().to(dtype=torch.float32).cpu().numpy()
-        np.savez_compressed(trace_dir / f"retrieval_trace_{self._retrieval_trace_batch:06d}.npz", **payload)
-        self._retrieval_trace_batch += 1
-
     def forward(
         self,
         x: torch.Tensor,
@@ -843,10 +781,9 @@ class MultivariateMemoryBranch(nn.Module):
 
         x_ci = x.permute(0, 2, 1).reshape(batch_size * channels, seq_len)
         query_mean, query_std, x_norm = _normalize_series(x_ci)
-        query_keys = self._truth_keys(x_norm)
-
         query_channels = torch.arange(channels, device=x.device)
         query_channels = query_channels.unsqueeze(0).expand(batch_size, -1).reshape(-1)
+        query_keys = self._truth_keys(x_norm)
         if self.retrieval_scope == "same_channel":
             memory_indices = self._same_channel_memory_indices
             memory_keys = self.memory_keys[memory_indices]

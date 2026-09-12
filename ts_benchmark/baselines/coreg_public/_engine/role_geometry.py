@@ -37,11 +37,6 @@ class RelationalPredictiveContrastGeometryBranch(GeometryBranch):
                 self.require_existing_cache,
             )
         )
-        artifact = getattr(configs, "memory_relational_artifact_path", None)
-        self.relation_artifact_path = Path(artifact) if artifact else None
-        self.require_existing_relation_artifact = bool(
-            getattr(configs, "memory_require_existing_relation_artifact", False)
-        )
         self.cache_lock_timeout_seconds = float(
             getattr(configs, "memory_relational_cache_lock_timeout_seconds", 6 * 60 * 60)
         )
@@ -79,11 +74,7 @@ class RelationalPredictiveContrastGeometryBranch(GeometryBranch):
 
     @classmethod
     def _relation_signal(cls, values: torch.Tensor) -> torch.Tensor:
-        """Signal used to estimate the static relation graph.
-
-        Experimental RoleGeo studies override this hook.  The canonical branch
-        keeps its historical first-difference definition exactly.
-        """
+        """Signal used to estimate the static relation graph."""
         return values[1:] - values[:-1]
 
     @classmethod
@@ -137,32 +128,11 @@ class RelationalPredictiveContrastGeometryBranch(GeometryBranch):
                 ),
             }
         )
-        # Omit the default from metadata so historical all-peer caches remain
-        # byte-for-byte compatible and read-only reusable.
         if self.relational_max_peers:
             metadata["relational_predictive_contrast_max_peers"] = (
                 self.relational_max_peers
             )
         return metadata
-
-    def _relation_key_bias(self, device: torch.device, dtype: torch.dtype) -> torch.Tensor:
-        """Deterministic signed relation signal injected into retrieval keys."""
-        weights = self._prepared_relation_weights
-        if weights is None:
-            return torch.zeros(self.channels, device=device, dtype=dtype)
-        indices = torch.arange(1, self.channels + 1, device=weights.device, dtype=weights.dtype)
-        signal = (weights * indices.unsqueeze(0)).sum(dim=1)
-        scale = signal.abs().mean().clamp_min(1e-6)
-        return (0.05 * signal / scale).to(device=device, dtype=dtype)
-
-    def _truth_keys(self, x: torch.Tensor) -> torch.Tensor:
-        keys = super()._truth_keys(x)
-        bias = self._relation_key_bias(keys.device, keys.dtype)
-        if bias.numel() and keys.ndim == 2 and keys.shape[0] % self.channels == 0:
-            keys = keys.clone()
-            keys[:, 0] = keys[:, 0] + bias.repeat(keys.shape[0] // self.channels)
-            keys = F.normalize(keys, dim=-1)
-        return keys
 
     @contextlib.contextmanager
     def _cache_build_lock(self, values: np.ndarray):
@@ -171,7 +141,7 @@ class RelationalPredictiveContrastGeometryBranch(GeometryBranch):
         Cache contents are already validated by the parent implementation.  The
         lock merely gives identical concurrent jobs a single builder: waiters
         re-enter ``super().prepare_memory`` after the owner has atomically
-        finished writing the usual cache artifact.  Distinct metadata (notably
+        finished writing the usual cache entry.  Distinct metadata (notably
         different PLs) receive distinct locks and still build in parallel.
         """
         digest = hashlib.sha256(values.view(np.uint8)).hexdigest()[:20]
@@ -243,9 +213,11 @@ class RelationalPredictiveContrastGeometryBranch(GeometryBranch):
                     relation_values_device, self.relational_max_peers
                 )
                 role_signal = self._role_signal(values_device)
-                normalized_signal = role_signal / role_signal.std(
+                centered_signal = role_signal - role_signal.mean(dim=0, keepdim=True)
+                rms_signal = centered_signal.square().mean(
                     dim=0, keepdim=True
-                ).clamp_min(1e-6)
+                ).sqrt().clamp_min(1e-6)
+                normalized_signal = centered_signal / rms_signal
                 peer_signal = normalized_signal
                 relative_values_device = normalized_signal - peer_signal.matmul(
                     relation_weights_device.transpose(0, 1)
@@ -271,27 +243,6 @@ class RelationalPredictiveContrastGeometryBranch(GeometryBranch):
             self._prepared_relation_weights = relation_weights
             self._prepared_coherence = coherence
             self._prepared_relative_values = relative_values
-            if self.relation_artifact_path is not None:
-                payload = {
-                    "version": 1,
-                    "weights": relation_weights,
-                    "coherence": coherence,
-                }
-                if self.require_existing_relation_artifact:
-                    if not self.relation_artifact_path.is_file():
-                        raise FileNotFoundError(self.relation_artifact_path)
-                    existing = torch.load(
-                        self.relation_artifact_path, map_location="cpu", weights_only=True
-                    )
-                    if not torch.equal(existing["weights"], relation_weights) or not torch.equal(existing["coherence"], coherence):
-                        raise ValueError("StableRel artifact tensor mismatch")
-                else:
-                    self.relation_artifact_path.parent.mkdir(parents=True, exist_ok=True)
-                    temporary = self.relation_artifact_path.with_suffix(
-                        self.relation_artifact_path.suffix + f".{os.getpid()}.tmp"
-                    )
-                    torch.save(payload, temporary)
-                    os.replace(temporary, self.relation_artifact_path)
             nonzero = coherence > 1e-8
             self._relation_summary = {
                 "coherence_mean": float(coherence.mean()),
@@ -310,14 +261,6 @@ class RelationalPredictiveContrastGeometryBranch(GeometryBranch):
             else:
                 with self._cache_build_lock(values):
                     super().prepare_memory(values, device)
-            # Historical caches were built before relation-aware keys existed.
-            # Apply the same deterministic key transform on cache hits so they
-            # remain usable while counterfactual controls affect inference.
-            if self.cache_used and self.memory_keys.numel():
-                bias = self._relation_key_bias(self.memory_keys.device, self.memory_keys.dtype)
-                self.memory_keys = self.memory_keys.clone()
-                self.memory_keys[:, 0] = self.memory_keys[:, 0] + bias[self.memory_channels]
-                self.memory_keys = F.normalize(self.memory_keys, dim=-1)
         finally:
             self._prepared_values_device = None
             self._prepared_relative_values_device = None
@@ -440,8 +383,6 @@ class RelationalPredictiveContrastGeometryBranch(GeometryBranch):
             {
                 "architecture": "RelationalPredictiveContrastGeometry",
                 "Geometry_relational_contrast_max_peers": self.relational_max_peers,
-                "Geometry_relational_contrast_artifact": str(self.relation_artifact_path) if self.relation_artifact_path else None,
-                "Geometry_relational_contrast_artifact_verified": bool(self.relation_artifact_path and self.require_existing_relation_artifact),
                 "Geometry_relational_contrast_positive_scope": "original_global_pairs",
                 "Geometry_relational_contrast_relation": (
                     "split_half_consistent_first_difference_correlation"
@@ -477,7 +418,6 @@ class RelationalPredictiveContrastGeometryModel(GeometryModel):
     def __init__(self, configs, backbone_class: type[nn.Module]):
         nn.Module.__init__(self)
         self.pred_len = int(configs.pred_len)
-        self.memory_variant = "same_channel"
         self.fusion_mode = "learned"
         self.backbone = backbone_class(configs)
         self.backbone_name = backbone_class.__name__
@@ -486,12 +426,6 @@ class RelationalPredictiveContrastGeometryModel(GeometryModel):
             self.memory_branch.topk,
             int(getattr(configs, "memory_fusion_hidden", 128)),
         )
-        self._debug = self._empty_debug()
-
-    def get_debug_summary(self) -> dict:
-        summary = super().get_debug_summary()
-        summary["architecture"] = "RelationalPredictiveContrastGeometry"
-        return summary
 
 
 

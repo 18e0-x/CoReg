@@ -119,8 +119,6 @@ def build_evaluation_config(args: argparse.Namespace, config_data: Dict) -> Dict
     if args.save_true_pred is not None:
         default_strategy_args["save_true_pred"] = args.save_true_pred
     default_strategy_args["deterministic"] = args.deterministic
-    default_strategy_args["_debug_save_path"] = args.save_path
-
     return evaluation_config
 
 

@@ -1,14 +1,3 @@
-"""Public, de-identified CoReG integration boundary.
-
-This package is intentionally independent from the historical research
-implementations. It exposes a small protocol for wrapping any of the six
-TFB backbones and keeps the geometry module separate from TFB scheduling.
-"""
-
-from .protocol import BackboneForecastAdapter, CoReGModule
-from .model import COREG_MODE, ROLE_GEOMETRY, VARIANT
-
-__all__ = ["BackboneForecastAdapter", "CoReGModule"]
 """Independent public CoReG module and TFB adapters."""
 
 from .adapter import (
@@ -21,6 +10,7 @@ from .adapter import (
     xPatchCoReG,
 )
 from .protocol import BackboneForecastAdapter, CoReGModule
+from .model import COREG_MODE
 
 __all__ = [
     "BackboneForecastAdapter",
@@ -33,6 +23,4 @@ __all__ = [
     "MICNCoReG",
     "AmplifierCoReG",
     "COREG_MODE",
-    "ROLE_GEOMETRY",
-    "VARIANT",
 ]

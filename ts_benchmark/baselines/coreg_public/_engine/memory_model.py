@@ -62,7 +62,6 @@ class DLinearMemoryModel(nn.Module):
     def __init__(self, configs, backbone_class: type[nn.Module] = DLinear):
         super().__init__()
         self.pred_len = int(configs.pred_len)
-        self.memory_variant = "same_channel"
         self.fusion_mode = "learned"
         self.backbone = backbone_class(configs)
         self.backbone_name = backbone_class.__name__
@@ -73,49 +72,10 @@ class DLinearMemoryModel(nn.Module):
             int(getattr(configs, "memory_fusion_hidden", 128)),
             str(getattr(configs, "memory_fusion_context", "none")),
         )
-        self._debug = self._empty_debug()
-
-    @staticmethod
-    def _empty_debug() -> dict[str, float]:
-        return {
-            "count": 0.0,
-            "retrieval_weight_sum": 0.0,
-            "base_weight_sum": 0.0,
-            "confidence_sum": 0.0,
-            "same_channel_ratio_sum": 0.0,
-        }
 
     def prepare_memory(self, values: np.ndarray, device: torch.device) -> None:
         self.memory_branch.prepare_memory(values, device)
 
-    def reset_debug_summary(self) -> None:
-        self._debug = self._empty_debug()
-
-    def get_debug_summary(self) -> dict:
-        count = self._debug["count"]
-        summary = self.memory_branch.get_memory_summary()
-        summary["memory_variant"] = self.memory_variant
-        summary["memory_backbone"] = self.backbone_name
-        summary["memory_fusion_mode"] = self.fusion_mode
-        summary["memory_fusion_context"] = self.fusion.context_mode
-        if self.fusion.context_mode == "mean_other_scores":
-            context_weight = self.fusion.network[0].weight[:, self.fusion.topk :]
-            summary["memory_fusion_context_weight_l2"] = float(
-                torch.linalg.vector_norm(context_weight.detach()).cpu().item()
-            )
-        if count > 0:
-            summary.update(
-                {
-                    "retrieval_branch_weight": self._debug["retrieval_weight_sum"] / count,
-                    "base_branch_weight": self._debug["base_weight_sum"] / count,
-                    "confidence_mean": self._debug["confidence_sum"] / count,
-                    "same_channel_retrieval_ratio": self._debug[
-                        "same_channel_ratio_sum"
-                    ]
-                    / count,
-                }
-            )
-        return summary
 
     def forward(
         self,
@@ -123,8 +83,18 @@ class DLinearMemoryModel(nn.Module):
         index: torch.Tensor | None = None,
         mode: str = "train",
         return_branches: bool = False,
+        x_mark_enc: torch.Tensor | None = None,
+        x_mark_dec: torch.Tensor | None = None,
     ) -> torch.Tensor | tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
-        base_pred = self.backbone(x_enc, None, None, None)
+        x_dec = None
+        if x_mark_dec is not None:
+            label_len = max(0, x_mark_dec.shape[1] - self.pred_len)
+            history = x_enc[:, -label_len:, :] if label_len else x_enc[:, :0, :]
+            x_dec = torch.cat(
+                [history, x_enc.new_zeros(x_enc.shape[0], self.pred_len, x_enc.shape[2])],
+                dim=1,
+            )
+        base_pred = self.backbone(x_enc, x_mark_enc, x_dec, x_mark_dec)
         retrieval_pred, retrieval_scores, diagnostics = self.memory_branch(
             x_enc, index, mode
         )
@@ -133,20 +103,6 @@ class DLinearMemoryModel(nn.Module):
         )
         self._last_branch_weights = branch_weights
 
-        if mode == "test":
-            self._debug["count"] += 1.0
-            self._debug["retrieval_weight_sum"] += float(
-                branch_weights[..., 0].detach().mean().cpu().item()
-            )
-            self._debug["base_weight_sum"] += float(
-                branch_weights[..., 1].detach().mean().cpu().item()
-            )
-            self._debug["confidence_sum"] += float(
-                diagnostics["confidence_mean"].cpu().item()
-            )
-            self._debug["same_channel_ratio_sum"] += float(
-                diagnostics["same_channel_ratio"].cpu().item()
-            )
         prediction = prediction[:, -self.pred_len :, :]
         if return_branches:
             return prediction, base_pred, retrieval_pred
