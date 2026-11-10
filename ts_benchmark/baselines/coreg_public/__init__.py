@@ -1,9 +1,9 @@
-"""Independent public CoReG module and TFB adapters."""
 
 from .adapter import (
     AmplifierCoReG,
     BACKBONE_ADAPTERS,
     DLinearCoReG,
+    DTAFCoReG,
     MICNCoReG,
     PatchMLPCoReG,
     iTransformerCoReG,
@@ -17,6 +17,7 @@ __all__ = [
     "CoReGModule",
     "BACKBONE_ADAPTERS",
     "DLinearCoReG",
+    "DTAFCoReG",
     "PatchMLPCoReG",
     "iTransformerCoReG",
     "xPatchCoReG",

@@ -13,10 +13,6 @@ from ..layers.Embed import DataEmbedding
 
 
 class Informer(nn.Module):
-    """
-    Informer with Propspare attention in O(LlogL) complexity
-    Paper link: https://ojs.aaai.org/index.php/AAAI/article/view/17325/17132
-    """
 
     def __init__(self, configs):
         super(Informer, self).__init__()
@@ -24,7 +20,6 @@ class Informer(nn.Module):
         self.pred_len = configs.pred_len
         self.label_len = configs.label_len
 
-        # Embedding
         self.enc_embedding = DataEmbedding(
             configs.enc_in,
             configs.d_model,
@@ -40,7 +35,6 @@ class Informer(nn.Module):
             configs.dropout,
         )
 
-        # Encoder
         self.encoder = Encoder(
             [
                 EncoderLayer(
@@ -68,7 +62,6 @@ class Informer(nn.Module):
             ),
             norm_layer=torch.nn.LayerNorm(configs.d_model),
         )
-        # Decoder
         self.decoder = Decoder(
             [
                 DecoderLayer(
@@ -120,15 +113,14 @@ class Informer(nn.Module):
 
         dec_out = self.decoder(dec_out, enc_out, x_mask=None, cross_mask=None)
 
-        return dec_out  # [B, L, D]
+        return dec_out
 
     def short_forecast(self, x_enc, x_mark_enc, x_dec, x_mark_dec):
-        # Normalization
-        mean_enc = x_enc.mean(1, keepdim=True).detach()  # B x 1 x E
+        mean_enc = x_enc.mean(1, keepdim=True).detach()
         x_enc = x_enc - mean_enc
         std_enc = torch.sqrt(
             torch.var(x_enc, dim=1, keepdim=True, unbiased=False) + 1e-5
-        ).detach()  # B x 1 x E
+        ).detach()
         x_enc = x_enc / std_enc
 
         enc_out = self.enc_embedding(x_enc, x_mark_enc)
@@ -138,55 +130,49 @@ class Informer(nn.Module):
         dec_out = self.decoder(dec_out, enc_out, x_mask=None, cross_mask=None)
 
         dec_out = dec_out * std_enc + mean_enc
-        return dec_out  # [B, L, D]
+        return dec_out
 
     def imputation(self, x_enc, x_mark_enc, x_dec, x_mark_dec, mask):
-        # enc
         enc_out = self.enc_embedding(x_enc, x_mark_enc)
         enc_out, attns = self.encoder(enc_out, attn_mask=None)
-        # final
         dec_out = self.projection(enc_out)
         return dec_out
 
     def anomaly_detection(self, x_enc):
-        # enc
         enc_out = self.enc_embedding(x_enc, None)
         enc_out, attns = self.encoder(enc_out, attn_mask=None)
-        # final
         dec_out = self.projection(enc_out)
         return dec_out
 
     def classification(self, x_enc, x_mark_enc):
-        # enc
         enc_out = self.enc_embedding(x_enc, None)
         enc_out, attns = self.encoder(enc_out, attn_mask=None)
 
-        # Output
         output = self.act(
             enc_out
-        )  # the output transformer encoder/decoder embeddings don't include non-linearity
+        )
         output = self.dropout(output)
-        output = output * x_mark_enc.unsqueeze(-1)  # zero-out padding embeddings
+        output = output * x_mark_enc.unsqueeze(-1)
         output = output.reshape(
             output.shape[0], -1
-        )  # (batch_size, seq_length * d_model)
-        output = self.projection(output)  # (batch_size, num_classes)
+        )
+        output = self.projection(output)
         return output
 
     def forward(self, x_enc, x_mark_enc, x_dec, x_mark_dec, mask=None):
         if self.task_name == "long_term_forecast":
             dec_out = self.long_forecast(x_enc, x_mark_enc, x_dec, x_mark_dec)
-            return dec_out[:, -self.pred_len :, :]  # [B, L, D]
+            return dec_out[:, -self.pred_len :, :]
         if self.task_name == "short_term_forecast":
             dec_out = self.short_forecast(x_enc, x_mark_enc, x_dec, x_mark_dec)
-            return dec_out[:, -self.pred_len :, :]  # [B, L, D]
+            return dec_out[:, -self.pred_len :, :]
         if self.task_name == "imputation":
             dec_out = self.imputation(x_enc, x_mark_enc, x_dec, x_mark_dec, mask)
-            return dec_out  # [B, L, D]
+            return dec_out
         if self.task_name == "anomaly_detection":
             dec_out = self.anomaly_detection(x_enc)
-            return dec_out  # [B, L, D]
+            return dec_out
         if self.task_name == "classification":
             dec_out = self.classification(x_enc, x_mark_enc)
-            return dec_out  # [B, N]
+            return dec_out
         return None

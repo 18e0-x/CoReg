@@ -8,18 +8,12 @@ from ..layers.Transformer_EncDec import Decoder, DecoderLayer, Encoder, EncoderL
 
 
 class Transformer(nn.Module):
-    """
-    Vanilla Transformer
-    with O(L^2) complexity
-    Paper link: https://proceedings.neurips.cc/paper/2017/file/3f5ee243547dee91fbd053c1c4a845aa-Paper.pdf
-    """
 
     def __init__(self, configs):
         super(Transformer, self).__init__()
         self.task_name = configs.task_name
         self.pred_len = configs.pred_len
         self.output_attention = configs.output_attention
-        # Embedding
         self.enc_embedding = DataEmbedding(
             configs.enc_in,
             configs.d_model,
@@ -27,7 +21,6 @@ class Transformer(nn.Module):
             configs.freq,
             configs.dropout,
         )
-        # Encoder
         self.encoder = Encoder(
             [
                 EncoderLayer(
@@ -50,7 +43,6 @@ class Transformer(nn.Module):
             ],
             norm_layer=torch.nn.LayerNorm(configs.d_model),
         )
-        # Decoder
         if (
             self.task_name == "long_term_forecast"
             or self.task_name == "short_term_forecast"
@@ -107,7 +99,6 @@ class Transformer(nn.Module):
             )
 
     def forecast(self, x_enc, x_mark_enc, x_dec, x_mark_dec):
-        # Embedding
         enc_out = self.enc_embedding(x_enc, x_mark_enc)
         enc_out, attns = self.encoder(enc_out, attn_mask=None)
 
@@ -116,7 +107,6 @@ class Transformer(nn.Module):
         return dec_out
 
     def imputation(self, x_enc, x_mark_enc, x_dec, x_mark_dec, mask):
-        # Embedding
         enc_out = self.enc_embedding(x_enc, x_mark_enc)
         enc_out, attns = self.encoder(enc_out, attn_mask=None)
 
@@ -124,7 +114,6 @@ class Transformer(nn.Module):
         return dec_out
 
     def anomaly_detection(self, x_enc):
-        # Embedding
         enc_out = self.enc_embedding(x_enc, None)
         enc_out, attns = self.encoder(enc_out, attn_mask=None)
 
@@ -132,20 +121,18 @@ class Transformer(nn.Module):
         return dec_out
 
     def classification(self, x_enc, x_mark_enc):
-        # Embedding
         enc_out = self.enc_embedding(x_enc, None)
         enc_out, attns = self.encoder(enc_out, attn_mask=None)
 
-        # Output
         output = self.act(
             enc_out
-        )  # the output transformer encoder/decoder embeddings don't include non-linearity
+        )
         output = self.dropout(output)
-        output = output * x_mark_enc.unsqueeze(-1)  # zero-out padding embeddings
+        output = output * x_mark_enc.unsqueeze(-1)
         output = output.reshape(
             output.shape[0], -1
-        )  # (batch_size, seq_length * d_model)
-        output = self.projection(output)  # (batch_size, num_classes)
+        )
+        output = self.projection(output)
         return output
 
     def forward(self, x_enc, x_mark_enc, x_dec, x_mark_dec, mask=None):
@@ -154,14 +141,14 @@ class Transformer(nn.Module):
             or self.task_name == "short_term_forecast"
         ):
             dec_out = self.forecast(x_enc, x_mark_enc, x_dec, x_mark_dec)
-            return dec_out[:, -self.pred_len :, :]  # [B, L, D]
+            return dec_out[:, -self.pred_len :, :]
         if self.task_name == "imputation":
             dec_out = self.imputation(x_enc, x_mark_enc, x_dec, x_mark_dec, mask)
-            return dec_out  # [B, L, D]
+            return dec_out
         if self.task_name == "anomaly_detection":
             dec_out = self.anomaly_detection(x_enc)
-            return dec_out  # [B, L, D]
+            return dec_out
         if self.task_name == "classification":
             dec_out = self.classification(x_enc, x_mark_enc)
-            return dec_out  # [B, N]
+            return dec_out
         return None

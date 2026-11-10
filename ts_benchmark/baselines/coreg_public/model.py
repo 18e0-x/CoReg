@@ -1,4 +1,3 @@
-"""Core CoReG model primitives exposed independently from TFB adapters."""
 from __future__ import annotations
 
 from ._engine.geometry_model import GeometryLearnedFusion, GeometryModel

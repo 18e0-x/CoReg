@@ -1,8 +1,4 @@
-# -*- coding: utf-8 -*-
 class Singleton(type):
-    """
-    Used to construct singleton classes through the method of meta classes
-    """
 
     _instance_dict = {}
 

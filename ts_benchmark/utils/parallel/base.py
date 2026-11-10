@@ -1,4 +1,3 @@
-# -*- coding: utf-8 -*-
 
 from __future__ import absolute_import
 
@@ -10,27 +9,19 @@ class TaskResult(metaclass=abc.ABCMeta):
 
     @abc.abstractmethod
     def result(self) -> Any:
-        """
-        block until result is available
-        """
+        pass
 
     @abc.abstractmethod
     def put(self, value: Any) -> NoReturn:
-        """
-        set value of the result
-        """
+        pass
 
 
 class SharedStorage(metaclass=abc.ABCMeta):
 
     @abc.abstractmethod
     def put(self, name: str, value: Any) -> NoReturn:
-        """
-        store variable into storage
-        """
+        pass
 
     @abc.abstractmethod
     def get(self, name: str, default_value: Any = None) -> Any:
-        """
-        get variable from storage
-        """
+        pass

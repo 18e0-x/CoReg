@@ -6,9 +6,6 @@ from ..layers.dema import DEMA
 
 
 class DECOMP(nn.Module):
-    """
-    Series decomposition block
-    """
 
     def __init__(self, ma_type, alpha, beta):
         super(DECOMP, self).__init__()

@@ -4,7 +4,6 @@ import torch.nn.functional as F
 
 
 class LayerNorm(nn.Module):
-    """LayerNorm but with an optional bias. PyTorch doesn't support simply bias=False"""
 
     def __init__(self, ndim, bias):
         super().__init__()
@@ -37,19 +36,15 @@ class ResBlock(nn.Module):
         return out
 
 
-# TiDE
 class TiDE(nn.Module):
-    """
-    paper: https://arxiv.org/pdf/2304.08424.pdf
-    """
 
     def __init__(self, configs, bias=True, feature_encode_dim=2):
         super(TiDE, self).__init__()
         self.configs = configs
         self.task_name = configs.task_name
-        self.seq_len = configs.seq_len  # L
+        self.seq_len = configs.seq_len
         self.label_len = configs.label_len
-        self.pred_len = configs.pred_len  # H
+        self.pred_len = configs.pred_len
         self.hidden_dim = configs.d_model
         self.res_hidden = configs.d_model
         self.encoder_num = configs.e_layers
@@ -177,7 +172,6 @@ class TiDE(nn.Module):
             self.residual_proj = nn.Linear(self.seq_len, self.seq_len, bias=bias)
 
     def forecast(self, x_enc, x_mark_enc, x_dec, batch_y_mark):
-        # Normalization
         means = x_enc.mean(1, keepdim=True).detach()
         x_enc = x_enc - means
         stdev = torch.sqrt(torch.var(x_enc, dim=1, keepdim=True, unbiased=False) + 1e-5)
@@ -194,13 +188,11 @@ class TiDE(nn.Module):
             torch.cat([feature[:, self.seq_len :], decoded], dim=-1)
         ).squeeze(-1) + self.residual_proj(x_enc)
 
-        # De-Normalization
         dec_out = dec_out * (stdev[:, 0].unsqueeze(1).repeat(1, self.pred_len))
         dec_out = dec_out + (means[:, 0].unsqueeze(1).repeat(1, self.pred_len))
         return dec_out
 
     def imputation(self, x_enc, x_mark_enc, x_dec, batch_y_mark, mask):
-        # Normalization
         means = x_enc.mean(1, keepdim=True).detach()
         x_enc = x_enc - means
         stdev = torch.sqrt(torch.var(x_enc, dim=1, keepdim=True, unbiased=False) + 1e-5)
@@ -217,13 +209,11 @@ class TiDE(nn.Module):
             torch.cat([feature[:, : self.seq_len], decoded], dim=-1)
         ).squeeze(-1) + self.residual_proj(x_enc)
 
-        # De-Normalization
         dec_out = dec_out * (stdev[:, 0].unsqueeze(1).repeat(1, self.seq_len))
         dec_out = dec_out + (means[:, 0].unsqueeze(1).repeat(1, self.seq_len))
         return dec_out
 
     def forward(self, x_enc, x_mark_enc, x_dec, batch_y_mark, mask=None):
-        """x_mark_enc is the exogenous dynamic feature described in the original paper"""
         if (
             self.task_name == "long_term_forecast"
             or self.task_name == "short_term_forecast"
@@ -238,7 +228,7 @@ class TiDE(nn.Module):
                 ],
                 dim=-1,
             )
-            return dec_out  # [B, L, D]
+            return dec_out
         if self.task_name == "imputation":
             dec_out = torch.stack(
                 [
@@ -249,7 +239,7 @@ class TiDE(nn.Module):
                 ],
                 dim=-1,
             )
-            return dec_out  # [B, L, D]
+            return dec_out
         if self.task_name == "anomaly_detection":
             raise NotImplementedError(
                 "Task anomaly_detection for Tide is temporarily not supported"

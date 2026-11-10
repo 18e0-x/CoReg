@@ -15,7 +15,6 @@ from ts_benchmark.baselines.coreg_public._engine.geometry_model import GeometryL
 
 
 def block_mean_repeat(x: torch.Tensor, factor: int) -> torch.Tensor:
-    """Return a non-overlapping block average expanded to the input length."""
     factor = int(factor)
     if factor <= 0 or x.shape[-1] % factor:
         raise ValueError(
@@ -28,7 +27,6 @@ def block_mean_repeat(x: torch.Tensor, factor: int) -> torch.Tensor:
 
 
 def temporal_laplacian(x: torch.Tensor, factors: tuple[int, ...]) -> torch.Tensor:
-    """Split a trajectory into additive coarse-to-fine temporal components."""
     factors = tuple(sorted({int(value) for value in factors}, reverse=True))
     if not factors or factors[-1] != 1:
         raise ValueError("multiscale factors must contain 1")
@@ -44,7 +42,6 @@ def temporal_laplacian(x: torch.Tensor, factors: tuple[int, ...]) -> torch.Tenso
 def temporal_laplacian_component(
     x: torch.Tensor, factors: tuple[int, ...], index: int
 ) -> torch.Tensor:
-    """Return one Laplacian component without materializing the other bands."""
     factors = tuple(sorted({int(value) for value in factors}, reverse=True))
     if not factors or factors[-1] != 1:
         raise ValueError("multiscale factors must contain 1")
@@ -58,7 +55,6 @@ def temporal_laplacian_component(
 
 
 class DualPathFusion(nn.Module):
-    """Independent Learned Fusion heads for multiscale and relational paths."""
 
     def __init__(self, topk: int, hidden_dim: int, pred_len: int):
         super().__init__()
@@ -74,7 +70,6 @@ class DualPathFusion(nn.Module):
 
 
 class MultiscaleRetrievalGeometryBranch(GeometryBranch):
-    """Formal same-channel TimeGeo retrieval over additive temporal scales."""
 
     def __init__(self, configs):
         super().__init__(configs)
@@ -259,8 +254,9 @@ class MultiscaleRetrievalGeometryModel(GeometryModel):
             torch.random.set_rng_state(cpu_rng)
             if cuda_rng is not None:
                 torch.cuda.set_rng_state_all(cuda_rng)
+        original_fusion = self.fusion
         self.fusion = DualPathFusion(self.memory_branch.topk, int(getattr(configs, "memory_fusion_hidden", 128)), self.pred_len)
-        self.fusion.multiscale = GeometryLearnedFusion(self.memory_branch.topk, int(getattr(configs, "memory_fusion_hidden", 128)))
+        self.fusion.multiscale = original_fusion
         self.memory_branch.relational_exact_branch = relational_reference.memory_branch
         self.fusion.relational = relational_reference.fusion
 
@@ -279,6 +275,8 @@ class MultiscaleRetrievalGeometryModel(GeometryModel):
         relational_pred, relational_scores, _ = self.memory_branch.relational_exact_branch(x_enc, index, mode)
         multiscale_fused, multiscale_weights = self.fusion.multiscale(multiscale_pred, base_pred, multiscale_scores)
         relational_fused, relational_weights = self.fusion.relational(relational_pred, base_pred, relational_scores)
+        self._last_multiscale_path_prediction = multiscale_fused
+        self._last_relational_path_prediction = relational_fused
         prediction = 0.5 * (multiscale_fused + relational_fused)
         prediction = prediction[:, -self.pred_len:, :]
         if return_branches:

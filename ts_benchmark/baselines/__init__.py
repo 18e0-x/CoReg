@@ -1,4 +1,3 @@
-# -*- coding: utf-8 -*-
 ADAPTER = {
     "darts_deep_model_adapter": "ts_benchmark.baselines.darts.darts_deep_model_adapter",
     "darts_statistical_model_adapter": "ts_benchmark.baselines.darts.darts_statistical_model_adapter",

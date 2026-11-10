@@ -11,9 +11,6 @@ from ..layers.ETSformer_EncDec import (
 
 
 class ETSformer(nn.Module):
-    """
-    Paper link: https://arxiv.org/abs/2202.01381
-    """
 
     def __init__(self, configs):
         super(ETSformer, self).__init__()
@@ -33,7 +30,6 @@ class ETSformer(nn.Module):
             configs.e_layers == configs.d_layers
         ), "Encoder and decoder layers must be equal"
 
-        # Embedding
         self.enc_embedding = DataEmbedding(
             configs.enc_in,
             configs.d_model,
@@ -42,7 +38,6 @@ class ETSformer(nn.Module):
             configs.dropout,
         )
 
-        # Encoder
         self.encoder = Encoder(
             [
                 EncoderLayer(
@@ -59,7 +54,6 @@ class ETSformer(nn.Module):
                 for _ in range(configs.e_layers)
             ]
         )
-        # Decoder
         self.decoder = Decoder(
             [
                 DecoderLayer(
@@ -116,15 +110,14 @@ class ETSformer(nn.Module):
         enc_out = growths + seasons
         output = self.act(
             enc_out
-        )  # the output transformer encoder/decoder embeddings don't include non-linearity
+        )
         output = self.dropout(output)
 
-        # Output
-        output = output * x_mark_enc.unsqueeze(-1)  # zero-out padding embeddings
+        output = output * x_mark_enc.unsqueeze(-1)
         output = output.reshape(
             output.shape[0], -1
-        )  # (batch_size, seq_length * d_model)
-        output = self.projection(output)  # (batch_size, num_classes)
+        )
+        output = self.projection(output)
         return output
 
     def forward(self, x_enc, x_mark_enc, x_dec, x_mark_dec, mask=None):
@@ -133,14 +126,14 @@ class ETSformer(nn.Module):
             or self.task_name == "short_term_forecast"
         ):
             dec_out = self.forecast(x_enc, x_mark_enc, x_dec, x_mark_dec)
-            return dec_out[:, -self.pred_len :, :]  # [B, L, D]
+            return dec_out[:, -self.pred_len :, :]
         if self.task_name == "imputation":
             dec_out = self.imputation(x_enc, x_mark_enc, x_dec, x_mark_dec, mask)
-            return dec_out  # [B, L, D]
+            return dec_out
         if self.task_name == "anomaly_detection":
             dec_out = self.anomaly_detection(x_enc)
-            return dec_out  # [B, L, D]
+            return dec_out
         if self.task_name == "classification":
             dec_out = self.classification(x_enc, x_mark_enc)
-            return dec_out  # [B, N]
+            return dec_out
         return None

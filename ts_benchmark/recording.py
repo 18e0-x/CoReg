@@ -1,4 +1,3 @@
-# -*- coding: utf-8 -*-
 
 from __future__ import absolute_import
 
@@ -82,14 +81,6 @@ def _write_record_csv_stream(result_df: pd.DataFrame, file_path: str) -> None:
 
 
 def read_record_file(fn: str) -> pd.DataFrame:
-    """
-    Reads a single record file.
-
-    The format of the file is currently determined by the extension name.
-
-    :param fn: Path to the record file.
-    :return: Benchmarking records in DataFrame format.
-    """
     ext = os.path.splitext(fn)[1]
     compress_method = get_compress_method_from_ext(ext)
     if compress_method is None:
@@ -109,15 +100,6 @@ def write_record_file(
     file_path: str,
     compress_method: Optional[str] = None,
 ) -> str:
-    """
-    Write to a single record file.
-
-    :param result_df: Benchmarking records in DataFrame format.
-    :param file_path: Path to the record file to save.
-    :param compress_method: The format used to compress the record file, if None is given,
-        no compression is applied.
-    :return: Path to the record file written.
-    """
     try:
         return _write_record_file_impl(result_df, file_path, compress_method)
     finally:
@@ -173,16 +155,6 @@ def _write_record_file_impl(
 def load_record_data(
     record_files: List[str], drop_columns: Optional[List[str]] = None
 ) -> pd.DataFrame:
-    """
-    Loads benchmarking records from multiple record files.
-
-    :param record_files: The list of paths to the record files. Each item in the list can either
-        be the path to a directory or a file. If it is a path to a directory, then all record files
-        in the directory are loaded; Otherwise, the file specified by the path is loaded.
-    :param drop_columns: The columns to drop during loading.
-        This parameter is mainly used to save memory.
-    :return: The loaded benchmarking records in DataFrame format.
-    """
     record_files = itertools.chain.from_iterable(
         [
             [fn] if not os.path.isdir(fn) else find_record_files(fn)
@@ -199,22 +171,14 @@ def load_record_data(
                 cur_record = cur_record.drop(columns=drop_columns)
             ret.append(cur_record)
         except (FileNotFoundError, PermissionError, KeyError, ParserError):
-            # TODO: it is ugly to identify log files by artifact columns...
             logger.info("unrecognized log file format, skipping %s...", fn)
     return pd.concat(ret, axis=0)
 
 
 def find_record_files(directory: str) -> List[str]:
-    """
-    Finds records files in a directory.
-
-    :param directory: The path to the directory.
-    :return: The list of file paths to the record files that are found in the give directory.
-    """
     record_files = []
     for root, dirs, files in os.walk(directory):
         for file in files:
-            # TODO: this is a temporary solution, any good methods to identify a log file?
             if file.endswith(".csv") or file.endswith(".tar.gz"):
                 record_files.append(os.path.join(root, file))
     return record_files
@@ -223,17 +187,6 @@ def find_record_files(directory: str) -> List[str]:
 def save_log(
     result_df: pd.DataFrame, save_path, file_prefix: str, compress_method: str = "gz"
 ) -> str:
-    """
-    Save log data.
-
-    Save the evaluation results, model hyperparameters, model evaluation configuration, and model name to a log file.
-
-    :param result_df: Benchmarking records in DataFrame format.
-    :param save_path: Path to the directory where the records are saved.
-    :param file_prefix: Prefix of the file name to save the records.
-    :param compress_method: The compression method for the output file.
-    :return: The path to the output file.
-    """
     if result_df["log_info"].any():
         error_itr = filter(None, result_df["log_info"])
         for error in itertools.islice(error_itr, 3):

@@ -10,7 +10,6 @@ def nested_window_indices(
     ratio: float,
     seed: int,
 ) -> np.ndarray:
-    """Return a deterministic nested subset of chronological window starts."""
     total_windows = int(total_windows)
     ratio = float(ratio)
     if total_windows <= 0:

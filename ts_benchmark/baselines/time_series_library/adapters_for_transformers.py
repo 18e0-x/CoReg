@@ -6,7 +6,6 @@ from torch import optim
 
 from ts_benchmark.baselines.deep_forecasting_model_base import DeepForecastingModelBase
 
-# model hyper params
 MODEL_HYPER_PARAMS = {
     "top_k": 5,
     "enc_in": 1,
@@ -56,16 +55,6 @@ MODEL_HYPER_PARAMS = {
 
 
 class TransformerAdapter(DeepForecastingModelBase):
-    """
-    Time Series Library adapter class.
-
-    Attributes:
-        model_name (str): Name of the model for identification purposes.
-        _init_model: Initializes an instance of the AmplifierModel.
-        _adjust_lr：Adjusts the learning rate of the optimizer based on the current epoch and configuration.
-        _init_criterion_and_optimizer: Defines the loss function and optimizer.
-        _process: Executes the model's forward pass and returns the output.
-    """
 
     def __init__(self, model_name, model_class, **kwargs):
         super(TransformerAdapter, self).__init__(MODEL_HYPER_PARAMS, **kwargs)
@@ -80,7 +69,6 @@ class TransformerAdapter(DeepForecastingModelBase):
         return self.model_class(self.config)
 
     def _process(self, input, target, input_mark, target_mark):
-        # decoder input
         dec_input = torch.zeros_like(target[:, -self.config.horizon :, :]).float()
         dec_input = (
             torch.cat([target[:, : self.config.label_len, :], dec_input], dim=1)
@@ -95,22 +83,8 @@ class TransformerAdapter(DeepForecastingModelBase):
 def generate_model_factory(
     model_name: str, model_class: type, required_args: dict
 ) -> Dict:
-    """
-    Generate model factory information for creating Transformer Adapters model adapters.
-
-    :param model_name: Model name.
-    :param model_class: Model class.
-    :param required_args: The required parameters for model initialization.
-    :return: A dictionary containing model factories and required parameters.
-    """
 
     def model_factory(**kwargs) -> TransformerAdapter:
-        """
-        Model factory, used to create TransformerAdapter model adapter objects.
-
-        :param kwargs: Model initialization parameters.
-        :return:  Model adapter object.
-        """
         return TransformerAdapter(model_name, model_class, **kwargs)
 
     return {

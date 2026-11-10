@@ -11,7 +11,7 @@ device = get_device()
 
 def transition(N):
     Q = np.arange(N, dtype=np.float64)
-    R = (2 * Q + 1)[:, None]  # / theta
+    R = (2 * Q + 1)[:, None]
     j, i = np.meshgrid(Q, Q)
     A = np.where(i < j, -1, (-1.0) ** (i - j + 1)) * R
     B = (-1.0) ** Q[:, None] * R
@@ -20,10 +20,6 @@ def transition(N):
 
 class HiPPO_LegT(nn.Module):
     def __init__(self, N, dt=1.0, discretization="bilinear"):
-        """
-        N: the order of the HiPPO projection
-        dt: discretization step size - should be roughly inverse to the length of the sequence
-        """
         super(HiPPO_LegT, self).__init__()
         self.N = N
         A, B = transition(N)
@@ -44,10 +40,6 @@ class HiPPO_LegT(nn.Module):
         )
 
     def forward(self, inputs):
-        """
-        inputs : (length, ...)
-        output : (length, ..., N) where N is the order of the HiPPO projection
-        """
         c = torch.zeros(inputs.shape[:-1] + tuple([self.N])).to(device)
         cs = []
         for f in inputs.permute([-1, 0, 1]):
@@ -63,9 +55,6 @@ class HiPPO_LegT(nn.Module):
 
 class SpectralConv1d(nn.Module):
     def __init__(self, in_channels, out_channels, seq_len, ratio=0.5):
-        """
-        1D Fourier layer. It does FFT, linear transform, and Inverse FFT.
-        """
         super(SpectralConv1d, self).__init__()
         self.in_channels = in_channels
         self.out_channels = out_channels
@@ -111,15 +100,11 @@ class SpectralConv1d(nn.Module):
 
 
 class FiLM(nn.Module):
-    """
-    Paper link: https://arxiv.org/abs/2205.08897
-    """
 
     def __init__(self, configs):
         super(FiLM, self).__init__()
         self.task_name = configs.task_name
         self.configs = configs
-        # self.modes = configs.modes
         self.seq_len = configs.seq_len
         self.label_len = configs.label_len
         self.pred_len = configs.seq_len if configs.pred_len == 0 else configs.pred_len
@@ -130,7 +115,6 @@ class FiLM(nn.Module):
         self.layers = configs.e_layers
         self.enc_in = configs.enc_in
         self.e_layers = configs.e_layers
-        # b, s, f means b, f
         self.affine_weight = nn.Parameter(torch.ones(1, 1, configs.enc_in))
         self.affine_bias = nn.Parameter(torch.zeros(1, 1, configs.enc_in))
 
@@ -168,7 +152,6 @@ class FiLM(nn.Module):
             )
 
     def forecast(self, x_enc, x_mark_enc, x_dec_true, x_mark_dec):
-        # Normalization from Non-stationary Transformer
         means = x_enc.mean(1, keepdim=True).detach()
         x_enc = x_enc - means
         stdev = torch.sqrt(
@@ -196,7 +179,6 @@ class FiLM(nn.Module):
         x_dec = torch.stack(x_decs, dim=-1)
         x_dec = self.mlp(x_dec).squeeze(-1).permute(0, 2, 1)
 
-        # De-Normalization from Non-stationary Transformer
         x_dec = x_dec - self.affine_bias
         x_dec = x_dec / (self.affine_weight + 1e-10)
         x_dec = x_dec * stdev
@@ -204,7 +186,6 @@ class FiLM(nn.Module):
         return x_dec
 
     def imputation(self, x_enc, x_mark_enc, x_dec, x_mark_dec, mask):
-        # Normalization from Non-stationary Transformer
         means = x_enc.mean(1, keepdim=True).detach()
         x_enc = x_enc - means
         stdev = torch.sqrt(
@@ -232,7 +213,6 @@ class FiLM(nn.Module):
         x_dec = torch.stack(x_decs, dim=-1)
         x_dec = self.mlp(x_dec).squeeze(-1).permute(0, 2, 1)
 
-        # De-Normalization from Non-stationary Transformer
         x_dec = x_dec - self.affine_bias
         x_dec = x_dec / (self.affine_weight + 1e-10)
         x_dec = x_dec * stdev
@@ -240,7 +220,6 @@ class FiLM(nn.Module):
         return x_dec
 
     def anomaly_detection(self, x_enc):
-        # Normalization from Non-stationary Transformer
         means = x_enc.mean(1, keepdim=True).detach()
         x_enc = x_enc - means
         stdev = torch.sqrt(
@@ -268,7 +247,6 @@ class FiLM(nn.Module):
         x_dec = torch.stack(x_decs, dim=-1)
         x_dec = self.mlp(x_dec).squeeze(-1).permute(0, 2, 1)
 
-        # De-Normalization from Non-stationary Transformer
         x_dec = x_dec - self.affine_bias
         x_dec = x_dec / (self.affine_weight + 1e-10)
         x_dec = x_dec * stdev
@@ -296,7 +274,6 @@ class FiLM(nn.Module):
         x_dec = torch.stack(x_decs, dim=-1)
         x_dec = self.mlp(x_dec).squeeze(-1).permute(0, 2, 1)
 
-        # Output from Non-stationary Transformer
         output = self.act(x_dec)
         output = self.dropout(output)
         output = output * x_mark_enc.unsqueeze(-1)
@@ -310,14 +287,14 @@ class FiLM(nn.Module):
             or self.task_name == "short_term_forecast"
         ):
             dec_out = self.forecast(x_enc, x_mark_enc, x_dec, x_mark_dec)
-            return dec_out[:, -self.pred_len :, :]  # [B, L, D]
+            return dec_out[:, -self.pred_len :, :]
         if self.task_name == "imputation":
             dec_out = self.imputation(x_enc, x_mark_enc, x_dec, x_mark_dec, mask)
-            return dec_out  # [B, L, D]
+            return dec_out
         if self.task_name == "anomaly_detection":
             dec_out = self.anomaly_detection(x_enc)
-            return dec_out  # [B, L, D]
+            return dec_out
         if self.task_name == "classification":
             dec_out = self.classification(x_enc, x_mark_enc)
-            return dec_out  # [B, N]
+            return dec_out
         return None

@@ -1,4 +1,3 @@
-# -*- coding: utf-8 -*-
 from ts_benchmark.evaluation.metrics import regression_metrics
 
 REGRESSION_METRICS = {

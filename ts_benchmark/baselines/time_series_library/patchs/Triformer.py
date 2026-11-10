@@ -144,7 +144,6 @@ class Layer(nn.Module):
         self.dropout = nn.Dropout(0.1)
 
     def forward(self, x):
-        # x shape: B T N C
         batch_size = x.size(0)
 
         data_concat = None
@@ -154,7 +153,6 @@ class Layer(nn.Module):
         weights_distinct, biases_distinct = self.weights_generator_distinct()
 
         for i in range(self.cuts):
-            # shape is (B, cut_size, N, C)
             t = x[:, i * self.cut_size : (i + 1) * self.cut_size, :, :]
 
             if i != 0:
@@ -222,33 +220,26 @@ class TemporalAttention(nn.Module):
     ):
         batch_size = query.shape[0]
 
-        # [batch_size, num_step, N, K * head_size]
         key = self.custom_linear(key, weights_distinct[0], biases_distinct[0])
         value = self.custom_linear(value, weights_distinct[1], biases_distinct[1])
 
-        # [K * batch_size, num_step, N, head_size]
         query = torch.cat(torch.split(query, self.head_size, dim=-1), dim=0)
         key = torch.cat(torch.split(key, self.head_size, dim=-1), dim=0)
         value = torch.cat(torch.split(value, self.head_size, dim=-1), dim=0)
 
-        # query: [K * batch_size, N, 1, head_size]
-        # key:   [K * batch_size, N, head_size, num_step]
-        # value: [K * batch_size, N, num_step, head_size]
         query = query.permute((0, 2, 1, 3))
         key = key.permute((0, 2, 3, 1))
         value = value.permute((0, 2, 1, 3))
 
-        attention = torch.matmul(query, key)  # [K * batch_size, N, num_step, num_step]
+        attention = torch.matmul(query, key)
         attention /= self.head_size**0.5
 
-        # normalize the attention scores
         attention = torch.softmax(attention, dim=-1)
 
-        x = torch.matmul(attention, value)  # [batch_size * head_size, num_step, N, K]
+        x = torch.matmul(attention, value)
         x = x.permute((0, 2, 1, 3))
         x = torch.cat(torch.split(x, batch_size, dim=0), dim=-1)
 
-        # projection
         x = self.custom_linear(x, weights_shared[0], biases_shared[0])
         x = torch.tanh(x)
         x = self.custom_linear(x, weights_shared[1], biases_shared[1])

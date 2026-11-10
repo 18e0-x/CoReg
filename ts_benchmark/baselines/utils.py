@@ -1,4 +1,3 @@
-# -*- coding: utf-8 -*-
 from typing import Tuple
 
 import numpy as np
@@ -13,7 +12,6 @@ from ts_benchmark.utils.data_processing import split_time
 
 
 def adjust_learning_rate(optimizer, epoch, args):
-    # lr = args.learning_rate * (0.2 ** (epoch // 2))
     if args.lradj == "type1":
         lr_adjust = {epoch: args.lr * (0.5 ** ((epoch - 1) // 1))}
     elif args.lradj == "type2":
@@ -67,11 +65,6 @@ class EarlyStopping:
 
 
 class SlidingWindowDataLoader:
-    """
-    SlidingWindDataLoader class.
-
-    This class encapsulates a sliding window data loader for generating time series training samples.
-    """
 
     def __init__(
         self,
@@ -81,15 +74,6 @@ class SlidingWindowDataLoader:
         prediction_length: int = 2,
         shuffle: bool = True,
     ):
-        """
-        Initialize SlidingWindDataLoader.
-
-        :param dataset: Pandas DataFrame containing time series data.
-        :param batch_size: Batch size.
-        :param history_length: The length of historical data.
-        :param prediction_length: The length of the predicted data.
-        :param shuffle: Whether to shuffle the dataset.
-        """
         self.dataset = dataset
         self.batch_size = batch_size
         self.history_length = history_length
@@ -98,30 +82,15 @@ class SlidingWindowDataLoader:
         self.current_index = 0
 
     def __len__(self) -> int:
-        """
-        Returns the length of the data loader.
-
-        :return: The length of the data loader.
-        """
         return len(self.dataset) - self.history_length - self.prediction_length + 1
 
     def __iter__(self) -> "SlidingWindowDataLoader":
-        """
-        Create an iterator and return.
-
-        :return: Data loader iterator.
-        """
         if self.shuffle:
             self._shuffle_dataset()
         self.current_index = 0
         return self
 
     def __next__(self) -> Tuple[torch.Tensor, torch.Tensor]:
-        """
-        Generate data for the next batch.
-
-        :return: A tuple containing input data and target data.
-        """
         if self.current_index >= len(self):
             raise StopIteration
 
@@ -135,7 +104,7 @@ class SlidingWindowDataLoader:
                 :,
             ]
             if len(window_data) < self.history_length + self.prediction_length:
-                raise StopIteration  # Stop iteration when the dataset is less than one window size and prediction step size
+                raise StopIteration
 
             inputs = window_data.iloc[: self.history_length].values
             targets = window_data.iloc[
@@ -146,16 +115,12 @@ class SlidingWindowDataLoader:
             batch_targets.append(targets)
             self.current_index += 1
 
-        # Convert NumPy array to PyTorch tensor
         batch_inputs = torch.tensor(batch_inputs, dtype=torch.float32)
         batch_targets = torch.tensor(batch_targets, dtype=torch.float32)
 
         return batch_inputs, batch_targets
 
     def _shuffle_dataset(self):
-        """
-        Shuffle the dataset.
-        """
         self.dataset = self.dataset.sample(frac=1).reset_index(drop=True)
 
 
@@ -180,13 +145,6 @@ def decompose_time(
     time: np.ndarray,
     freq: str,
 ) -> np.ndarray:
-    """
-    Split the given array of timestamps into components based on the frequency.
-
-    :param time: Array of timestamps.
-    :param freq: The frequency of the time stamp.
-    :return: Array of timestamp components.
-    """
     df_stamp = pd.DataFrame(pd.to_datetime(time), columns=["date"])
     freq_scores = {
         "m": 0,
@@ -217,14 +175,6 @@ def get_time_mark(
     timeenc: int,
     freq: str,
 ) -> np.ndarray:
-    """
-    Extract temporal features from the time stamp.
-
-    :param time_stamp: The time stamp ndarray.
-    :param timeenc: The time encoding type.
-    :param freq: The frequency of the time stamp.
-    :return: The mark of the time stamp.
-    """
     if timeenc == 0:
         origin_size = time_stamp.shape
         data_stamp = decompose_time(time_stamp.flatten(), freq)
@@ -269,7 +219,6 @@ class DatasetForTransformer:
         timeenc: int = 1,
         freq: str = "h",
     ):
-        # init
 
         self.dataset = dataset
         self.history_length = history_len
@@ -281,11 +230,6 @@ class DatasetForTransformer:
         self.__read_data__()
 
     def __len__(self) -> int:
-        """
-        Returns the length of the data loader.
-
-        :return: The length of the data loader.
-        """
         return len(self.dataset) - self.history_length - self.prediction_length + 1
 
     def __read_data__(self):
@@ -321,9 +265,6 @@ class SegLoader(object):
         self.test_labels = data
 
     def __len__(self):
-        """
-        Number of images in the object dataset.
-        """
         if self.mode == "train":
             return (self.data.shape[0] - self.win_size) // self.step + 1
         elif self.mode == "val":

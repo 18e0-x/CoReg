@@ -5,7 +5,6 @@ from torch import optim
 from ts_benchmark.baselines.amplifier.models.amplifier_model import AmplifierModel
 from ts_benchmark.baselines.deep_forecasting_model_base import DeepForecastingModelBase
 
-# model hyper params
 MODEL_HYPER_PARAMS = {
     "use_amp": 0,
     "label_len": 48,
@@ -24,16 +23,6 @@ MODEL_HYPER_PARAMS = {
 
 
 class Amplifier(DeepForecastingModelBase):
-    """
-    Amplifier adapter class.
-
-    Attributes:
-        model_name (str): Name of the model for identification purposes.
-        _init_model: Initializes an instance of the AmplifierModel.
-        _adjust_lr：Adjusts the learning rate of the optimizer based on the current epoch and configuration.
-        _process: Executes the model's forward pass and returns the output.
-        _init_criterion_and_optimizer: Defines the loss function and optimizer.
-    """
 
     def __init__(self, **kwargs):
         super(Amplifier, self).__init__(MODEL_HYPER_PARAMS, **kwargs)
@@ -58,7 +47,6 @@ class Amplifier(DeepForecastingModelBase):
             .float()
             .to(input.device)
         )
-        # encoder - decoder
         if self.config.use_amp == 1:
             with torch.cuda.amp.autocast():
                 if self.config.output_attention == 1:

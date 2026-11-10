@@ -9,7 +9,6 @@ plt.switch_backend("agg")
 
 
 def adjust_learning_rate(optimizer, epoch, args):
-    # lr = args.lr * (0.2 ** (epoch // 2))
     if args.lradj == "type1":
         lr_adjust = {epoch: args.lr * (0.5 ** ((epoch - 1) // 1))}
     elif args.lradj == "type2":
@@ -19,11 +18,10 @@ def adjust_learning_rate(optimizer, epoch, args):
             epoch: args.lr if epoch < 3 else args.lr * (0.9 ** ((epoch - 3) // 1))
         }
 
-    # Sigmoid learning rate decay
     elif args.lradj == "sigmoid":
-        k = 0.5  # logistic growth rate
-        s = 10  # decreasing curve smoothing rate
-        w = 10  # warm-up coefficient
+        k = 0.5
+        s = 10
+        w = 10
         lr_adjust = {
             epoch: args.lr / (1 + np.exp(-k * (epoch - w)))
             - args.lr / (1 + np.exp(-k / s * (epoch - w * s)))
@@ -76,12 +74,10 @@ class EarlyStopping:
             f"Validation loss decreased ({self.val_loss_min:.6f} --> {val_loss:.6f}).  Saving model ..."
         )
         self.check_point = copy.deepcopy(model.state_dict())
-        # self.check_point = model.state_dict()
         self.val_loss_min = val_loss
 
 
 class dotdict(dict):
-    """dot.notation access to dictionary attributes"""
 
     __getattr__ = dict.get
     __setattr__ = dict.__setitem__
@@ -101,9 +97,6 @@ class StandardScaler:
 
 
 def visual(true, preds=None, name="./pic/test.pdf"):
-    """
-    Results visualization
-    """
     plt.figure()
     plt.plot(true, label="GroundTruth", linewidth=2)
     if preds is not None:

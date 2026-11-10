@@ -1,4 +1,3 @@
-# -*- coding: utf-8 -*-
 from __future__ import absolute_import
 
 import itertools
@@ -21,9 +20,6 @@ logger = logging.getLogger(__name__)
 
 
 def is_actor() -> bool:
-    """
-    Determine whether the current code is running in an actor.
-    """
     return ray.get_runtime_context().worker.mode == ray.WORKER_MODE
 
 
@@ -108,11 +104,6 @@ class RayTask:
 
 
 class RayActorPool:
-    """
-    Ray Actor Resource Pool
-
-    Unlike Ray's built-in ActorPool, this implementation attempts to support time limits for each task.
-    """
 
     def __init__(
         self,
@@ -136,10 +127,8 @@ class RayActorPool:
         )(RayActor)
         self.actors = [self._new_actor() for _ in range(n_workers)]
 
-        # these data are only accessed in the main thread
         self._task_counter = itertools.count()
 
-        # these data are only accessed in the loop thread
         self._task_info = {}
         self._ray_task_to_id = {}
         self._active_tasks = []
@@ -147,7 +136,6 @@ class RayActorPool:
         self._restarting_actor_pool = {}
         self._actor_tasks = [0] * len(self.actors)
 
-        # message path between threads
         self._is_closed = False
         self._idle_event = threading.Event()
         self._pending_queue = queue.Queue(maxsize=1000000)
@@ -156,10 +144,6 @@ class RayActorPool:
         self._main_loop_thread.start()
 
     def _new_actor(self) -> ActorHandle:
-        # TODO: On the Windows platform, when GPU resources are allocated in the actors,
-        #  the ray tasks sometimes terminate ungracefully, leaving the concurrency counter in a wrong state
-        #  As a temporary workaround, we are removing the limit of max_concurrency in this case,
-        #  which may lead to unexpected overhead.
         max_concurrency = (
             100
             if sys.platform == "win32"
@@ -365,14 +349,11 @@ class RayBackend:
         )
 
         if not ray.is_initialized():
-            # in the main process
             os.environ["CUDA_VISIBLE_DEVICES"] = ",".join(map(str, gpu_devices))
             ray.init(num_cpus=self.n_cpus, num_gpus=len(gpu_devices))
         else:
             raise RuntimeError("init is not allowed to be called in ray actors")
 
-        # 'put' can only be called in the main process now,
-        # so the storage is safe to be accessed in multiple processes
         self._storage = RaySharedStorage(ObjectRefStorageActor.remote())
 
         self.pool = RayActorPool(
@@ -388,7 +369,6 @@ class RayBackend:
         self.initialized = True
 
     def add_worker_initializer(self, func: Callable) -> NoReturn:
-        # TODO: check if the pool is idle before updating initializer
         if self.worker_initializers is None:
             self.worker_initializers = []
         self.worker_initializers.append(func)
@@ -446,13 +426,8 @@ class RayBackend:
         return self._storage
 
     def execute_on_workers(self, func: Callable) -> NoReturn:
-        """
-        execute function on all workers when the pool is in idle mode
-        """
-        # TODO: sharing data while there are active tasks is not yet supported
         self.pool.wait()
 
-        # TODO: fix encapsulation problem by implementing pool.map
         tasks = []
         for actor in self.pool.actors:
             tasks.append(actor.run.remote(func, (self.env,)))
@@ -491,7 +466,3 @@ if __name__ == "__main__":
             print(f"{i}-th task fails after timeout")
 
     backend.close()
-    # time.sleep(100)
-    # time.sleep(1)
-    # pool.wait()
-    # pool.close()

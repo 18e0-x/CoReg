@@ -8,9 +8,6 @@ from ts_benchmark.utils.get_device import get_device
 
 
 class MIC(nn.Module):
-    """
-    MIC layer to extract local and global features
-    """
 
     def __init__(
         self,
@@ -26,7 +23,6 @@ class MIC(nn.Module):
         self.conv_kernel = conv_kernel
         self.device = device
 
-        # isometric convolution
         self.isometric_conv = nn.ModuleList(
             [
                 nn.Conv1d(
@@ -40,7 +36,6 @@ class MIC(nn.Module):
             ]
         )
 
-        # downsampling convolution: padding=i//2, stride=i
         self.conv = nn.ModuleList(
             [
                 nn.Conv1d(
@@ -54,7 +49,6 @@ class MIC(nn.Module):
             ]
         )
 
-        # upsampling convolution
         self.conv_trans = nn.ModuleList(
             [
                 nn.ConvTranspose1d(
@@ -75,7 +69,6 @@ class MIC(nn.Module):
             kernel_size=(len(self.conv_kernel), 1),
         )
 
-        # feedforward network
         self.conv1 = nn.Conv1d(
             in_channels=feature_size, out_channels=feature_size * 4, kernel_size=1
         )
@@ -93,25 +86,21 @@ class MIC(nn.Module):
         batch, seq_len, channel = input.shape
         x = input.permute(0, 2, 1)
 
-        # downsampling convolution
         x1 = self.drop(self.act(conv1d(x)))
         x = x1
 
-        # isometric convolution
         zeros = x.new_zeros((x.shape[0], x.shape[1], x.shape[2] - 1))
         x = torch.cat((zeros, x), dim=-1)
         x = self.drop(self.act(isometric(x)))
         x = self.norm((x + x1).permute(0, 2, 1)).permute(0, 2, 1)
 
-        # upsampling convolution
         x = self.drop(self.act(conv1d_trans(x)))
-        x = x[:, :, :seq_len]  # truncate
+        x = x[:, :, :seq_len]
 
         x = self.norm(x.permute(0, 2, 1) + input)
         return x
 
     def forward(self, src):
-        # multi-scale
         multi = []
         for i in range(len(self.conv_kernel)):
             src_out, trend1 = self.decomp[i](src)
@@ -120,7 +109,6 @@ class MIC(nn.Module):
             )
             multi.append(src_out)
 
-            # merge
         mg = torch.empty(0, device=src.device, dtype=src.dtype)
         for i in range(len(self.conv_kernel)):
             mg = torch.cat((mg, multi[i].unsqueeze(1)), dim=1)
@@ -170,20 +158,14 @@ class SeasonalPrediction(nn.Module):
 
 
 class MICN(nn.Module):
-    """
-    Paper link: https://openreview.net/pdf?id=zt53IDUR1U
-    """
 
     def __init__(self, configs, conv_kernel=[12, 16]):
-        """
-        conv_kernel: downsampling and upsampling convolution kernel_size
-        """
         super(MICN, self).__init__()
         conv_kernel = configs.conv_kernel
-        decomp_kernel = []  # kernel of decomposition operation
-        isometric_kernel = []  # kernel of isometric convolution
+        decomp_kernel = []
+        isometric_kernel = []
         for ii in conv_kernel:
-            if ii % 2 == 0:  # the kernel of decomposition operation must be odd
+            if ii % 2 == 0:
                 decomp_kernel.append(ii + 1)
                 isometric_kernel.append((configs.seq_len + configs.pred_len + ii) // ii)
             else:
@@ -196,10 +178,8 @@ class MICN(nn.Module):
         self.pred_len = configs.pred_len
         self.seq_len = configs.seq_len
 
-        # Multiple Series decomposition block from FEDformer
         self.decomp_multi = series_decomp_multi(decomp_kernel)
 
-        # embedding
         self.dec_embedding = DataEmbedding(
             configs.enc_in,
             configs.d_model,
@@ -223,7 +203,6 @@ class MICN(nn.Module):
             self.task_name == "long_term_forecast"
             or self.task_name == "short_term_forecast"
         ):
-            # refer to DLinear
             self.regression = nn.Linear(configs.seq_len, configs.pred_len)
             self.regression.weight = nn.Parameter(
                 (1 / configs.pred_len)
@@ -242,11 +221,9 @@ class MICN(nn.Module):
             )
 
     def forecast(self, x_enc, x_mark_enc, x_dec, x_mark_dec):
-        # Multi-scale Hybrid Decomposition
         seasonal_init_enc, trend = self.decomp_multi(x_enc)
         trend = self.regression(trend.permute(0, 2, 1)).permute(0, 2, 1)
 
-        # embedding
         zeros = torch.zeros(
             [x_dec.shape[0], self.pred_len, x_dec.shape[2]], device=x_enc.device
         )
@@ -269,43 +246,36 @@ class MICN(nn.Module):
         return dec_out
 
     def imputation(self, x_enc, x_mark_enc, x_dec, x_mark_dec, mask):
-        # Multi-scale Hybrid Decomposition
         seasonal_init_enc, trend = self.decomp_multi(x_enc)
 
-        # embedding
         dec_out = self.dec_embedding(seasonal_init_enc, x_mark_dec)
         dec_out = self.conv_trans(dec_out)
         dec_out = dec_out + trend
         return dec_out
 
     def anomaly_detection(self, x_enc):
-        # Multi-scale Hybrid Decomposition
         seasonal_init_enc, trend = self.decomp_multi(x_enc)
 
-        # embedding
         dec_out = self.dec_embedding(seasonal_init_enc, None)
         dec_out = self.conv_trans(dec_out)
         dec_out = dec_out + trend
         return dec_out
 
     def classification(self, x_enc, x_mark_enc):
-        # Multi-scale Hybrid Decomposition
         seasonal_init_enc, trend = self.decomp_multi(x_enc)
-        # embedding
         dec_out = self.dec_embedding(seasonal_init_enc, None)
         dec_out = self.conv_trans(dec_out)
         dec_out = dec_out + trend
 
-        # Output from Non-stationary Transformer
         output = self.act(
             dec_out
-        )  # the output transformer encoder/decoder embeddings don't include non-linearity
+        )
         output = self.dropout(output)
-        output = output * x_mark_enc.unsqueeze(-1)  # zero-out padding embeddings
+        output = output * x_mark_enc.unsqueeze(-1)
         output = output.reshape(
             output.shape[0], -1
-        )  # (batch_size, seq_length * d_model)
-        output = self.projection(output)  # (batch_size, num_classes)
+        )
+        output = self.projection(output)
         return output
 
     def forward(self, x_enc, x_mark_enc, x_dec, x_mark_dec, mask=None):
@@ -314,14 +284,14 @@ class MICN(nn.Module):
             or self.task_name == "short_term_forecast"
         ):
             dec_out = self.forecast(x_enc, x_mark_enc, x_dec, x_mark_dec)
-            return dec_out[:, -self.pred_len :, :]  # [B, L, D]
+            return dec_out[:, -self.pred_len :, :]
         if self.task_name == "imputation":
             dec_out = self.imputation(x_enc, x_mark_enc, x_dec, x_mark_dec, mask)
-            return dec_out  # [B, L, D]
+            return dec_out
         if self.task_name == "anomaly_detection":
             dec_out = self.anomaly_detection(x_enc)
-            return dec_out  # [B, L, D]
+            return dec_out
         if self.task_name == "classification":
             dec_out = self.classification(x_enc, x_mark_enc)
-            return dec_out  # [B, N]
+            return dec_out
         return None

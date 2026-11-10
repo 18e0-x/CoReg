@@ -1,4 +1,3 @@
-# -*- coding: utf-8 -*-
 
 from __future__ import absolute_import
 
@@ -9,9 +8,6 @@ from typing import Dict, Optional
 
 
 def compress_gz(data: Dict[str, str]) -> bytes:
-    """
-    Compress in gz format
-    """
     outbuf = BytesIO()
 
     with tarfile.open(fileobj=outbuf, mode="w:gz") as tar:
@@ -25,9 +21,6 @@ def compress_gz(data: Dict[str, str]) -> bytes:
 
 
 def compress_gzip(data: Dict[str, str]) -> bytes:
-    """
-    Compress data using Gzip compression.
-    """
     outbuf = BytesIO()
 
     with gzip.GzipFile(fileobj=outbuf, mode="wb") as gz:
@@ -39,9 +32,6 @@ def compress_gzip(data: Dict[str, str]) -> bytes:
 
 
 def decompress_gzip(compressed_data: bytes) -> Dict[str, str]:
-    """
-    Decompress Gzip-compressed data and return the original dictionary.
-    """
     decompressed_data = {}
     compressed_buf = BytesIO(compressed_data)
 
@@ -49,9 +39,9 @@ def decompress_gzip(compressed_data: bytes) -> Dict[str, str]:
         while True:
             chunk = gz.read(
                 1024
-            )  # Read a chunk of decompressed data (adjust chunk size if needed)
+            )
             if not chunk:
-                break  # No more data to read
+                break
             chunk_str = chunk.decode("utf8")
             key_values = chunk_str.split("\n")
 
@@ -76,21 +66,18 @@ def decompress_gz(data: bytes) -> Dict[str, str]:
 def compress(data: Dict[str, str], method: str = "gz") -> bytes:
     if method != "gz":
         compress_gzip(data)
-        # raise NotImplementedError("Only 'gz' method is supported by now")
     return compress_gz(data)
 
 
 def decompress(data: bytes, method: str = "gz") -> Dict[str, str]:
     if method != "gz":
         decompress_gzip(data)
-        # raise NotImplementedError("Only 'gz' method is supported by now")
     return decompress_gz(data)
 
 
 def get_compress_file_ext(method: str) -> str:
     if method != "gz":
         return "gzip"
-        # raise NotImplementedError("Only 'gz' method is supported by now")
     return "tar.gz"
 
 

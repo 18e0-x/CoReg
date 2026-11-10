@@ -1,4 +1,3 @@
-# -*- coding: utf-8 -*-
 import functools
 import traceback
 from typing import List, Tuple, Any
@@ -19,21 +18,12 @@ def encode_params(params):
 
 
 class Evaluator:
-    """
-    Evaluator class, used to calculate the evaluation metrics of the model.
-    """
 
     def __init__(self, metric: List[dict]):
-        """
-        Initialize the evaluator object.
-
-        :param metric: A list containing information on evaluation metrics.
-        """
         self.metric = metric
         self.metric_funcs = []
         self.metric_names = []
 
-        # Create a list of evaluation indicator functions and names
         for metric_info in self.metric:
             metric_info_copy = metric_info.copy()
             metric_name = metric_info_copy.pop("name")
@@ -56,15 +46,6 @@ class Evaluator:
         hist_data: np.ndarray = None,
         **kwargs,
     ) -> list:
-        """
-        Calculate the evaluation index values of the model.
-
-        :param actual: Actual observation data.
-        :param predicted: Model predicted data.
-        :param scaler: Normalization.
-        :param hist_data:  Historical data (optional).
-        :return: Indicator evaluation result.
-        """
         return [
             m(actual, predicted, scaler=scaler, hist_data=hist_data)
             for m in self.metric_funcs
@@ -78,15 +59,6 @@ class Evaluator:
         hist_data: np.ndarray = None,
         **kwargs,
     ) -> Tuple[List[Any], str]:
-        """
-        Calculate the evaluation index values of the model.
-
-        :param actual: Actual observation data.
-        :param predicted: Model predicted data.
-        :param scaler: Normalization.
-        :param hist_data:  Historical data (optional).
-        :return: Indicator evaluation results and log information.
-        """
         evaluate_result = []
         log_info = ""
         for m in self.metric_funcs:
@@ -100,9 +72,4 @@ class Evaluator:
         return evaluate_result, log_info
 
     def default_result(self):
-        """
-        Return the default evaluation metric results.
-
-        :return: Default evaluation metric result.
-        """
         return len(self.metric_names) * [np.nan]

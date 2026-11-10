@@ -1,4 +1,3 @@
-# -*- coding: utf-8 -*-
 from typing import Optional, List, Callable, Tuple, NoReturn, Union
 
 from ts_benchmark.utils.design_pattern import Singleton
@@ -11,7 +10,6 @@ __all__ = ["ParallelBackend", "SharedStorage"]
 
 
 class ParallelBackend(metaclass=Singleton):
-    #: all available backends
     BACKEND_DICT = {
         "ray": RayBackend,
         "sequential": SequentialBackend,

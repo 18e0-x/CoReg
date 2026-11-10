@@ -8,10 +8,6 @@ from ..layers.Transformer_EncDec import Decoder, DecoderLayer, Encoder, EncoderL
 
 
 class Projector(nn.Module):
-    """
-    MLP to learn the De-stationary factors
-    Paper link: https://openreview.net/pdf?id=ucNDIDRNjjv
-    """
 
     def __init__(
         self, enc_in, seq_len, hidden_dims, hidden_layers, output_dim, kernel_size=3
@@ -36,22 +32,16 @@ class Projector(nn.Module):
         self.backbone = nn.Sequential(*layers)
 
     def forward(self, x, stats):
-        # x:     B x S x E
-        # stats: B x 1 x E
-        # y:     B x O
         batch_size = x.shape[0]
-        x = self.series_conv(x)  # B x 1 x E
-        x = torch.cat([x, stats], dim=1)  # B x 2 x E
-        x = x.view(batch_size, -1)  # B x 2E
-        y = self.backbone(x)  # B x O
+        x = self.series_conv(x)
+        x = torch.cat([x, stats], dim=1)
+        x = x.view(batch_size, -1)
+        y = self.backbone(x)
 
         return y
 
 
 class Nonstationary_Transformer(nn.Module):
-    """
-    Paper link: https://openreview.net/pdf?id=ucNDIDRNjjv
-    """
 
     def __init__(self, configs):
         super(Nonstationary_Transformer, self).__init__()
@@ -61,7 +51,6 @@ class Nonstationary_Transformer(nn.Module):
         self.label_len = configs.label_len
         self.output_attention = configs.output_attention
 
-        # Embedding
         self.enc_embedding = DataEmbedding(
             configs.enc_in,
             configs.d_model,
@@ -70,7 +59,6 @@ class Nonstationary_Transformer(nn.Module):
             configs.dropout,
         )
 
-        # Encoder
         self.encoder = Encoder(
             [
                 EncoderLayer(
@@ -93,7 +81,6 @@ class Nonstationary_Transformer(nn.Module):
             ],
             norm_layer=torch.nn.LayerNorm(configs.d_model),
         )
-        # Decoder
         if (
             self.task_name == "long_term_forecast"
             or self.task_name == "short_term_forecast"
@@ -167,16 +154,13 @@ class Nonstationary_Transformer(nn.Module):
     def forecast(self, x_enc, x_mark_enc, x_dec, x_mark_dec):
         x_raw = x_enc.clone().detach()
 
-        # Normalization
-        mean_enc = x_enc.mean(1, keepdim=True).detach()  # B x 1 x E
+        mean_enc = x_enc.mean(1, keepdim=True).detach()
         x_enc = x_enc - mean_enc
         std_enc = torch.sqrt(
             torch.var(x_enc, dim=1, keepdim=True, unbiased=False) + 1e-5
-        ).detach()  # B x 1 x E
+        ).detach()
         x_enc = x_enc / std_enc
-        # B x S x E, B x 1 x E -> B x 1, positive scalar
         tau = self.tau_learner(x_raw, std_enc).exp()
-        # B x S x E, B x 1 x E -> B x S
         delta = self.delta_learner(x_raw, mean_enc)
 
         x_dec_new = (
@@ -204,7 +188,6 @@ class Nonstationary_Transformer(nn.Module):
     def imputation(self, x_enc, x_mark_enc, x_dec, x_mark_dec, mask):
         x_raw = x_enc.clone().detach()
 
-        # Normalization
         mean_enc = torch.sum(x_enc, dim=1) / torch.sum(mask == 1, dim=1)
         mean_enc = mean_enc.unsqueeze(1).detach()
         x_enc = x_enc - mean_enc
@@ -214,9 +197,7 @@ class Nonstationary_Transformer(nn.Module):
         )
         std_enc = std_enc.unsqueeze(1).detach()
         x_enc /= std_enc
-        # B x S x E, B x 1 x E -> B x 1, positive scalar
         tau = self.tau_learner(x_raw, std_enc).exp()
-        # B x S x E, B x 1 x E -> B x S
         delta = self.delta_learner(x_raw, mean_enc)
 
         enc_out = self.enc_embedding(x_enc, x_mark_enc)
@@ -229,18 +210,14 @@ class Nonstationary_Transformer(nn.Module):
     def anomaly_detection(self, x_enc):
         x_raw = x_enc.clone().detach()
 
-        # Normalization
-        mean_enc = x_enc.mean(1, keepdim=True).detach()  # B x 1 x E
+        mean_enc = x_enc.mean(1, keepdim=True).detach()
         x_enc = x_enc - mean_enc
         std_enc = torch.sqrt(
             torch.var(x_enc, dim=1, keepdim=True, unbiased=False) + 1e-5
-        ).detach()  # B x 1 x E
+        ).detach()
         x_enc = x_enc / std_enc
-        # B x S x E, B x 1 x E -> B x 1, positive scalar
         tau = self.tau_learner(x_raw, std_enc).exp()
-        # B x S x E, B x 1 x E -> B x S
         delta = self.delta_learner(x_raw, mean_enc)
-        # embedding
         enc_out = self.enc_embedding(x_enc, None)
         enc_out, attns = self.encoder(enc_out, attn_mask=None, tau=tau, delta=delta)
 
@@ -251,28 +228,21 @@ class Nonstationary_Transformer(nn.Module):
     def classification(self, x_enc, x_mark_enc):
         x_raw = x_enc.clone().detach()
 
-        # Normalization
-        mean_enc = x_enc.mean(1, keepdim=True).detach()  # B x 1 x E
+        mean_enc = x_enc.mean(1, keepdim=True).detach()
         std_enc = torch.sqrt(
             torch.var(x_enc - mean_enc, dim=1, keepdim=True, unbiased=False) + 1e-5
-        ).detach()  # B x 1 x E
-        # B x S x E, B x 1 x E -> B x 1, positive scalar
+        ).detach()
         tau = self.tau_learner(x_raw, std_enc).exp()
-        # B x S x E, B x 1 x E -> B x S
         delta = self.delta_learner(x_raw, mean_enc)
-        # embedding
         enc_out = self.enc_embedding(x_enc, None)
         enc_out, attns = self.encoder(enc_out, attn_mask=None, tau=tau, delta=delta)
 
-        # Output
         output = self.act(
             enc_out
-        )  # the output transformer encoder/decoder embeddings don't include non-linearity
+        )
         output = self.dropout(output)
-        output = output * x_mark_enc.unsqueeze(-1)  # zero-out padding embeddings
-        # (batch_size, seq_length * d_model)
+        output = output * x_mark_enc.unsqueeze(-1)
         output = output.reshape(output.shape[0], -1)
-        # (batch_size, num_classes)
         output = self.projection(output)
         return output
 
@@ -282,14 +252,14 @@ class Nonstationary_Transformer(nn.Module):
             or self.task_name == "short_term_forecast"
         ):
             dec_out = self.forecast(x_enc, x_mark_enc, x_dec, x_mark_dec)
-            return dec_out[:, -self.pred_len :, :]  # [B, L, D]
+            return dec_out[:, -self.pred_len :, :]
         if self.task_name == "imputation":
             dec_out = self.imputation(x_enc, x_mark_enc, x_dec, x_mark_dec, mask)
-            return dec_out  # [B, L, D]
+            return dec_out
         if self.task_name == "anomaly_detection":
             dec_out = self.anomaly_detection(x_enc)
-            return dec_out  # [B, L, D]
+            return dec_out
         if self.task_name == "classification":
             dec_out = self.classification(x_enc, x_mark_enc)
-            return dec_out  # [B, L, D]
+            return dec_out
         return None

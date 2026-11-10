@@ -1,4 +1,3 @@
-# -*- coding: utf-8 -*-
 import time
 from typing import List, Optional
 
@@ -14,27 +13,6 @@ from ts_benchmark.utils.data_processing import split_channel
 
 
 class FixedForecast(ForecastingStrategy):
-    """
-    Fixed forecast strategy class
-
-    This strategy defines a forecasting task with fixed prediction length.
-
-    The required strategy configs include:
-
-    - horizon (int): The length to predict, i.e. the length of the test series;
-    - train_ratio_in_tv (float): The ratio of the training series when performing train-validation split.
-
-    The accepted metrics include all regression metrics.
-
-    The return fields other than the specified metrics are (in order):
-
-    - FieldNames.FILE_NAME: The name of the series;
-    - FieldNames.FIT_TIME: The training time;
-    - FieldNames.INFERENCE_TIME: The inference time;
-    - FieldNames.ACTUAL_DATA: The true test data, encoded as a string.
-    - FieldNames.INFERENCE_DATA: The predicted data, encoded as a string.
-    - FieldNames.LOG_INFO: Any log returned by the evaluator.
-    """
 
     REQUIRED_CONFIGS = [
         "horizon",
@@ -87,7 +65,6 @@ class FixedForecast(ForecastingStrategy):
         single_series_results, log_info = self.evaluator.evaluate_with_log(
             target_test_data.to_numpy(),
             predicted,
-            # TODO: add configs to control scaling behavior
             self._get_eval_scaler(target_train_valid_data, train_ratio_in_tv),
             target_train_valid_data.values,
         )

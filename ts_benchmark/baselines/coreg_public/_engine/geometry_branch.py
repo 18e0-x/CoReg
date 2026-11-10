@@ -10,7 +10,6 @@ from ts_benchmark.baselines.coreg_public._engine.memory_branch_base import (
 
 
 class GeometryBranch(MultivariateMemoryBranch):
-    """Formal intra-channel predictive-memory retrieval branch."""
 
     def __init__(self, configs):
         configs.memory_retrieval_scope = "same_channel"

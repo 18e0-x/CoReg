@@ -125,12 +125,6 @@ FREQ_MAP = {
 
 
 def read_data(path: str, nrows=None) -> pd.DataFrame:
-    """
-    Read the data file and return DataFrame.
-    According to the provided file path, read the data file and return the corresponding DataFrame.
-    :param path: The path to the data file.
-    :return:  The DataFrame of the content of the data file.
-    """
     data = pd.read_csv(path)
     label_exists = "label" in data["cols"].values
 
@@ -178,9 +172,7 @@ def read_data(path: str, nrows=None) -> pd.DataFrame:
         df[cols_name[0]] = data.iloc[:, 0]
 
     if label_exists:
-        # Get the column name of the last column
         last_col_name = df.columns[-1]
-        # Renaming the last column as "label"
         df.rename(columns={last_col_name: "label"}, inplace=True)
 
     if nrows is not None and isinstance(nrows, int) and df.shape[0] >= nrows:
@@ -190,12 +182,6 @@ def read_data(path: str, nrows=None) -> pd.DataFrame:
 
 
 def load_series_info(file_path: str) -> dict:
-    """
-    get series info
-    :param file_path: series file path
-    :return: series info
-    :rtype: dict
-    """
     data = read_data(file_path)
     file_name = os.path.basename(file_path)
     freq = pd.infer_freq(data.index)

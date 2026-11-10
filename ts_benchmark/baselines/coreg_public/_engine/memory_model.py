@@ -25,8 +25,6 @@ class MemoryFusion(nn.Module):
             nn.Softmax(dim=-1),
         )
         if context_mode == "mean_other_scores":
-            # Preserve the original fusion function at initialization; training
-            # can learn to use cross-channel evidence when it is useful.
             nn.init.zeros_(self.network[0].weight[:, self.topk :])
 
     def _features(self, retrieval_scores: torch.Tensor) -> torch.Tensor:
@@ -57,7 +55,6 @@ class MemoryFusion(nn.Module):
 
 
 class DLinearMemoryModel(nn.Module):
-    """Forecasting backbone with a parallel multivariate Memory branch."""
 
     def __init__(self, configs, backbone_class: type[nn.Module] = DLinear):
         super().__init__()

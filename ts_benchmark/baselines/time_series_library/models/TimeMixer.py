@@ -7,9 +7,6 @@ from ..layers.StandardNorm import Normalize
 
 
 class DFT_series_decomp(nn.Module):
-    """
-    Series decomposition block
-    """
 
     def __init__(self, top_k=5):
         super(DFT_series_decomp, self).__init__()
@@ -27,9 +24,6 @@ class DFT_series_decomp(nn.Module):
 
 
 class MultiScaleSeasonMixing(nn.Module):
-    """
-    Bottom-up mixing season pattern
-    """
 
     def __init__(self, configs):
         super(MultiScaleSeasonMixing, self).__init__()
@@ -53,7 +47,6 @@ class MultiScaleSeasonMixing(nn.Module):
 
     def forward(self, season_list):
 
-        # mixing high->low
         out_high = season_list[0]
         out_low = season_list[1]
         out_season_list = [out_high.permute(0, 2, 1)]
@@ -70,9 +63,6 @@ class MultiScaleSeasonMixing(nn.Module):
 
 
 class MultiScaleTrendMixing(nn.Module):
-    """
-    Top-down mixing trend pattern
-    """
 
     def __init__(self, configs):
         super(MultiScaleTrendMixing, self).__init__()
@@ -96,7 +86,6 @@ class MultiScaleTrendMixing(nn.Module):
 
     def forward(self, trend_list):
 
-        # mixing low->high
         trend_list_reverse = trend_list.copy()
         trend_list_reverse.reverse()
         out_low = trend_list_reverse[0]
@@ -140,10 +129,8 @@ class PastDecomposableMixing(nn.Module):
                 nn.Linear(in_features=configs.d_ff, out_features=configs.d_model),
             )
 
-        # Mixing season
         self.mixing_multi_scale_season = MultiScaleSeasonMixing(configs)
 
-        # Mxing trend
         self.mixing_multi_scale_trend = MultiScaleTrendMixing(configs)
 
         self.out_cross_layer = nn.Sequential(
@@ -158,7 +145,6 @@ class PastDecomposableMixing(nn.Module):
             _, T, _ = x.size()
             length_list.append(T)
 
-        # Decompose to obtain the season and trend
         season_list = []
         trend_list = []
         for x in x_list:
@@ -169,9 +155,7 @@ class PastDecomposableMixing(nn.Module):
             season_list.append(season.permute(0, 2, 1))
             trend_list.append(trend.permute(0, 2, 1))
 
-        # bottom-up season mixing
         out_season_list = self.mixing_multi_scale_season(season_list)
-        # top-down trend mixing
         out_trend_list = self.mixing_multi_scale_trend(trend_list)
 
         out_list = []
@@ -324,7 +308,6 @@ class TimeMixer(nn.Module):
             )
         else:
             return x_enc, x_mark_enc
-        # B,T,C -> B,C,T
         x_enc = x_enc.permute(0, 2, 1)
 
         x_enc_ori = x_enc
@@ -380,23 +363,20 @@ class TimeMixer(nn.Module):
                     x = x.permute(0, 2, 1).contiguous().reshape(B * N, T, 1)
                 x_list.append(x)
 
-        # embedding
         enc_out_list = []
         x_list = self.pre_enc(x_list)
         if x_mark_enc is not None:
             for i, x, x_mark in zip(range(len(x_list[0])), x_list[0], x_mark_list):
-                enc_out = self.enc_embedding(x, x_mark)  # [B,T,C]
+                enc_out = self.enc_embedding(x, x_mark)
                 enc_out_list.append(enc_out)
         else:
             for i, x in zip(range(len(x_list[0])), x_list[0]):
-                enc_out = self.enc_embedding(x, None)  # [B,T,C]
+                enc_out = self.enc_embedding(x, None)
                 enc_out_list.append(enc_out)
 
-        # Past Decomposable Mixing as encoder for past
         for i in range(self.layer):
             enc_out_list = self.pdm_blocks[i](enc_out_list)
 
-        # Future Multipredictor Mixing as decoder for future
         dec_out_list = self.future_multi_mixing(B, enc_out_list, x_list)
 
         dec_out = torch.stack(dec_out_list, dim=-1).sum(-1)
@@ -410,7 +390,7 @@ class TimeMixer(nn.Module):
             for i, enc_out in zip(range(len(x_list)), enc_out_list):
                 dec_out = self.predict_layers[i](enc_out.permute(0, 2, 1)).permute(
                     0, 2, 1
-                )  # align temporal dimension
+                )
                 dec_out = self.projection_layer(dec_out)
                 dec_out = (
                     dec_out.reshape(B, self.configs.c_out, self.pred_len)
@@ -425,7 +405,7 @@ class TimeMixer(nn.Module):
             ):
                 dec_out = self.predict_layers[i](enc_out.permute(0, 2, 1)).permute(
                     0, 2, 1
-                )  # align temporal dimension
+                )
                 dec_out = self.out_projection(dec_out, i, out_res)
                 dec_out_list.append(dec_out)
 
@@ -435,26 +415,20 @@ class TimeMixer(nn.Module):
         x_enc, _ = self.__multi_scale_process_inputs(x_enc, None)
         x_list = x_enc
 
-        # embedding
         enc_out_list = []
         for x in x_list:
-            enc_out = self.enc_embedding(x, None)  # [B,T,C]
+            enc_out = self.enc_embedding(x, None)
             enc_out_list.append(enc_out)
 
-        # MultiScale-CrissCrossAttention  as encoder for past
         for i in range(self.layer):
             enc_out_list = self.pdm_blocks[i](enc_out_list)
 
         enc_out = enc_out_list[0]
-        # Output
-        # the output transformer encoder/decoder embeddings don't include non-linearity
         output = self.act(enc_out)
         output = self.dropout(output)
-        # zero-out padding embeddings
         output = output * x_mark_enc.unsqueeze(-1)
-        # (batch_size, seq_length * d_model)
         output = output.reshape(output.shape[0], -1)
-        output = self.projection(output)  # (batch_size, num_classes)
+        output = self.projection(output)
         return output
 
     def anomaly_detection(self, x_enc):
@@ -473,13 +447,11 @@ class TimeMixer(nn.Module):
                 x = x.permute(0, 2, 1).contiguous().reshape(B * N, T, 1)
             x_list.append(x)
 
-        # embedding
         enc_out_list = []
         for x in x_list:
-            enc_out = self.enc_embedding(x, None)  # [B,T,C]
+            enc_out = self.enc_embedding(x, None)
             enc_out_list.append(enc_out)
 
-        # MultiScale-CrissCrossAttention  as encoder for past
         for i in range(self.layer):
             enc_out_list = self.pdm_blocks[i](enc_out_list)
 
@@ -525,13 +497,11 @@ class TimeMixer(nn.Module):
                     x = x.permute(0, 2, 1).contiguous().reshape(B * N, T, 1)
                 x_list.append(x)
 
-        # embedding
         enc_out_list = []
         for x in x_list:
-            enc_out = self.enc_embedding(x, None)  # [B,T,C]
+            enc_out = self.enc_embedding(x, None)
             enc_out_list.append(enc_out)
 
-        # MultiScale-CrissCrossAttention  as encoder for past
         for i in range(self.layer):
             enc_out_list = self.pdm_blocks[i](enc_out_list)
 
@@ -553,12 +523,12 @@ class TimeMixer(nn.Module):
             return dec_out
         if self.task_name == "imputation":
             dec_out = self.imputation(x_enc, x_mark_enc, mask)
-            return dec_out  # [B, L, D]
+            return dec_out
         if self.task_name == "anomaly_detection":
             dec_out = self.anomaly_detection(x_enc)
-            return dec_out  # [B, L, D]
+            return dec_out
         if self.task_name == "classification":
             dec_out = self.classification(x_enc, x_mark_enc)
-            return dec_out  # [B, N]
+            return dec_out
         else:
             raise ValueError("Other tasks implemented yet")

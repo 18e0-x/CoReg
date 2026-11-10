@@ -19,9 +19,6 @@ warnings.filterwarnings("ignore")
 
 
 class Crossformer(nn.Module):
-    """
-    Paper link: https://openreview.net/pdf?id=vSVLM2j9eie
-    """
 
     def __init__(self, configs):
         super(Crossformer, self).__init__()
@@ -32,7 +29,6 @@ class Crossformer(nn.Module):
         self.win_size = configs.win_size
         self.task_name = configs.task_name
 
-        # The padding operation to handle invisible sgemnet length
         self.pad_in_len = ceil(1.0 * configs.seq_len / self.seg_len) * self.seg_len
         self.pad_out_len = ceil(1.0 * configs.pred_len / self.seg_len) * self.seg_len
         self.in_seg_num = self.pad_in_len // self.seg_len
@@ -41,7 +37,6 @@ class Crossformer(nn.Module):
         )
         self.head_nf = configs.d_model * self.out_seg_num
 
-        # Embedding
         self.enc_value_embedding = PatchEmbedding(
             configs.d_model,
             self.seg_len,
@@ -54,7 +49,6 @@ class Crossformer(nn.Module):
         )
         self.pre_norm = nn.LayerNorm(configs.d_model)
 
-        # Encoder
         self.encoder = Encoder(
             [
                 scale_block(
@@ -75,7 +69,6 @@ class Crossformer(nn.Module):
                 for l in range(configs.e_layers)
             ]
         )
-        # Decoder
         self.dec_pos_embedding = nn.Parameter(
             torch.randn(
                 1, configs.enc_in, (self.pad_out_len // self.seg_len), configs.d_model
@@ -108,7 +101,6 @@ class Crossformer(nn.Module):
                     configs.d_model,
                     configs.d_ff,
                     dropout=configs.dropout,
-                    # activation=configs.activation,
                 )
                 for l in range(configs.e_layers + 1)
             ],
@@ -128,7 +120,6 @@ class Crossformer(nn.Module):
             )
 
     def forecast(self, x_enc, x_mark_enc, x_dec, x_mark_dec):
-        # embedding
         x_enc, n_vars = self.enc_value_embedding(x_enc.permute(0, 2, 1))
         x_enc = rearrange(
             x_enc, "(b d) seg_num d_model -> b d seg_num d_model", d=n_vars
@@ -146,7 +137,6 @@ class Crossformer(nn.Module):
         return dec_out
 
     def imputation(self, x_enc, x_mark_enc, x_dec, x_mark_dec, mask):
-        # embedding
         x_enc, n_vars = self.enc_value_embedding(x_enc.permute(0, 2, 1))
         x_enc = rearrange(
             x_enc, "(b d) seg_num d_model -> b d seg_num d_model", d=n_vars
@@ -160,7 +150,6 @@ class Crossformer(nn.Module):
         return dec_out
 
     def anomaly_detection(self, x_enc):
-        # embedding
         x_enc, n_vars = self.enc_value_embedding(x_enc.permute(0, 2, 1))
         x_enc = rearrange(
             x_enc, "(b d) seg_num d_model -> b d seg_num d_model", d=n_vars
@@ -173,7 +162,6 @@ class Crossformer(nn.Module):
         return dec_out
 
     def classification(self, x_enc, x_mark_enc):
-        # embedding
         x_enc, n_vars = self.enc_value_embedding(x_enc.permute(0, 2, 1))
 
         x_enc = rearrange(
@@ -182,7 +170,6 @@ class Crossformer(nn.Module):
         x_enc += self.enc_pos_embedding
         x_enc = self.pre_norm(x_enc)
         enc_out, attns = self.encoder(x_enc)
-        # Output from Non-stationary Transformer
         output = self.flatten(enc_out[-1].permute(0, 1, 3, 2))
         output = self.dropout(output)
         output = output.reshape(output.shape[0], -1)
@@ -195,14 +182,14 @@ class Crossformer(nn.Module):
             or self.task_name == "short_term_forecast"
         ):
             dec_out = self.forecast(x_enc, x_mark_enc, x_dec, x_mark_dec)
-            return dec_out[:, -self.pred_len :, :]  # [B, L, D]
+            return dec_out[:, -self.pred_len :, :]
         if self.task_name == "imputation":
             dec_out = self.imputation(x_enc, x_mark_enc, x_dec, x_mark_dec, mask)
-            return dec_out  # [B, L, D]
+            return dec_out
         if self.task_name == "anomaly_detection":
             dec_out = self.anomaly_detection(x_enc)
-            return dec_out  # [B, L, D]
+            return dec_out
         if self.task_name == "classification":
             dec_out = self.classification(x_enc, x_mark_enc)
-            return dec_out  # [B, N]
+            return dec_out
         return None

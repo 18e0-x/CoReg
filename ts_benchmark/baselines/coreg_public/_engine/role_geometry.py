@@ -24,7 +24,6 @@ logger = logging.getLogger(__name__)
 
 
 class RelationalPredictiveContrastGeometryBranch(GeometryBranch):
-    """Train Geometry keys from target futures and synchronized peer-relative roles."""
 
     CACHE_VERSION = 6
     def __init__(self, configs):
@@ -55,13 +54,6 @@ class RelationalPredictiveContrastGeometryBranch(GeometryBranch):
         self._prepared_relation_weights: torch.Tensor | None = None
         self._prepared_coherence: torch.Tensor | None = None
         self._prepared_relative_values: torch.Tensor | None = None
-        # These are deliberately transient.  During the one-off cache build the
-        # original implementation gathered every mini-batch on the host, then
-        # copied history, target and peer-relative futures independently to the
-        # GPU.  Keeping the immutable source tensors on the training device
-        # preserves the exact sampled pairs and arithmetic while eliminating
-        # that repeated PCIe traffic.  They are released immediately after
-        # ``prepare_memory`` so cache-hit and inference memory are unchanged.
         self._prepared_values_device: torch.Tensor | None = None
         self._prepared_relative_values_device: torch.Tensor | None = None
         self._prepared_coherence_device: torch.Tensor | None = None
@@ -74,19 +66,16 @@ class RelationalPredictiveContrastGeometryBranch(GeometryBranch):
 
     @classmethod
     def _relation_signal(cls, values: torch.Tensor) -> torch.Tensor:
-        """Signal used to estimate the static relation graph."""
         return values[1:] - values[:-1]
 
     @classmethod
     def _role_signal(cls, values: torch.Tensor) -> torch.Tensor:
-        """Signal used by the relational teacher before optional left padding."""
         return cls._relation_signal(values)
 
     @classmethod
     def _stable_relation_weights(
         cls, values: torch.Tensor, max_peers: int = 0
     ) -> tuple[torch.Tensor, torch.Tensor]:
-        """Return signed peer weights and split-half-consistent coherence."""
         differences = cls._relation_signal(values)
         midpoint = int(differences.shape[0]) // 2
         if midpoint < 2 or differences.shape[0] - midpoint < 2:
@@ -134,16 +123,23 @@ class RelationalPredictiveContrastGeometryBranch(GeometryBranch):
             )
         return metadata
 
+    def _truth_keys(self, x: torch.Tensor) -> torch.Tensor:
+        keys = super()._truth_keys(x)
+        weights = self._prepared_relation_weights
+        if weights is None:
+            return keys
+        indices = torch.arange(1, self.channels + 1, device=weights.device,
+                               dtype=weights.dtype)
+        signal = (weights * indices.unsqueeze(0)).sum(dim=1)
+        bias = (0.05 * signal / signal.abs().mean().clamp_min(1e-6)).to(keys)
+        if keys.ndim == 2 and keys.shape[0] % self.channels == 0:
+            keys = keys.clone()
+            keys[:, 0] = keys[:, 0] + bias.repeat(keys.shape[0] // self.channels)
+            keys = F.normalize(keys, dim=-1)
+        return keys
+
     @contextlib.contextmanager
     def _cache_build_lock(self, values: np.ndarray):
-        """Serialize only duplicate relational-cache builders.
-
-        Cache contents are already validated by the parent implementation.  The
-        lock merely gives identical concurrent jobs a single builder: waiters
-        re-enter ``super().prepare_memory`` after the owner has atomically
-        finished writing the usual cache entry.  Distinct metadata (notably
-        different PLs) receive distinct locks and still build in parallel.
-        """
         digest = hashlib.sha256(values.view(np.uint8)).hexdigest()[:20]
         identity = json.dumps(self._cache_metadata(digest), sort_keys=True)
         token = hashlib.sha256(identity.encode("utf-8")).hexdigest()[:20]
@@ -164,9 +160,6 @@ class RelationalPredictiveContrastGeometryBranch(GeometryBranch):
                         f"pid={os.getpid()}\n".encode("ascii"),
                     )
                 except FileExistsError:
-                    # A forcibly terminated builder can leave a stale lock.
-                    # Remove it only after timeout and only when its owner PID
-                    # is no longer alive; never disturb an active builder.
                     try:
                         owner = lock_path.read_text(encoding="ascii").strip()
                         owner_pid = int(owner.split("=", 1)[1])
@@ -261,6 +254,15 @@ class RelationalPredictiveContrastGeometryBranch(GeometryBranch):
             else:
                 with self._cache_build_lock(values):
                     super().prepare_memory(values, device)
+            if self.cache_used and self.loaded_cache_version == 5 and self.memory_keys.numel():
+                weights = self._prepared_relation_weights
+                indices = torch.arange(1, self.channels + 1, device=weights.device,
+                                       dtype=weights.dtype)
+                signal = (weights * indices.unsqueeze(0)).sum(dim=1)
+                bias = (0.05 * signal / signal.abs().mean().clamp_min(1e-6)).to(self.memory_keys)
+                self.memory_keys = self.memory_keys.clone()
+                self.memory_keys[:, 0] += bias[self.memory_channels]
+                self.memory_keys = F.normalize(self.memory_keys, dim=-1)
         finally:
             self._prepared_values_device = None
             self._prepared_relative_values_device = None
@@ -286,8 +288,6 @@ class RelationalPredictiveContrastGeometryBranch(GeometryBranch):
         if coherence is None or relative_values is None:
             raise RuntimeError("Relational peer dynamics were not prepared.")
 
-        # Fall back to CPU tensors for direct unit-test calls.  Production cache
-        # construction supplies the transient device-resident copies above.
         values_for_gather = self._prepared_values_device
         if values_for_gather is None:
             values_for_gather = values.to(device)

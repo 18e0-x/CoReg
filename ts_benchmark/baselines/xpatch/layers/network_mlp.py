@@ -6,11 +6,8 @@ class NetworkMLP(nn.Module):
     def __init__(self, seq_len, pred_len):
         super(NetworkMLP, self).__init__()
 
-        # Parameters
         self.pred_len = pred_len
 
-        # Linear Stream
-        # MLP
         self.fc1 = nn.Linear(seq_len, pred_len * 4)
         self.avgpool1 = nn.AvgPool1d(kernel_size=2)
         self.ln1 = nn.LayerNorm(pred_len * 2)
@@ -22,18 +19,14 @@ class NetworkMLP(nn.Module):
         self.fc3 = nn.Linear(pred_len // 2, pred_len)
 
     def forward(self, x):
-        # x: [Batch, Input, Channel]
 
-        x = x.permute(0, 2, 1)  # to [Batch, Channel, Input]
+        x = x.permute(0, 2, 1)
 
-        # Channel split
-        B = x.shape[0]  # Batch size
-        C = x.shape[1]  # Channel size
-        I = x.shape[2]  # Input size
-        x = torch.reshape(x, (B * C, I))  # [Batch and Channel, Input]
+        B = x.shape[0]
+        C = x.shape[1]
+        I = x.shape[2]
+        x = torch.reshape(x, (B * C, I))
 
-        # Linear Stream
-        # MLP
         x = self.fc1(x)
         x = self.avgpool1(x)
         x = self.ln1(x)
@@ -44,9 +37,8 @@ class NetworkMLP(nn.Module):
 
         x = self.fc3(x)
 
-        # Channel concatination
-        x = torch.reshape(x, (B, C, self.pred_len))  # [Batch, Channel, Output]
+        x = torch.reshape(x, (B, C, self.pred_len))
 
-        x = x.permute(0, 2, 1)  # to [Batch, Output, Channel]
+        x = x.permute(0, 2, 1)
 
         return x

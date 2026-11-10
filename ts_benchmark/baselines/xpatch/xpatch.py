@@ -6,7 +6,6 @@ from ts_benchmark.baselines.xpatch.utils.tools import adjust_learning_rate
 from ts_benchmark.baselines.xpatch.models.xPatch import xPatchModel
 from ts_benchmark.baselines.deep_forecasting_model_base import DeepForecastingModelBase
 
-# model hyper params
 MODEL_HYPER_PARAMS = {
     "enc_in": 1,
     "patch_len": 16,
@@ -27,16 +26,6 @@ MODEL_HYPER_PARAMS = {
 
 
 class xPatch(DeepForecastingModelBase):
-    """
-    xPatch adapter class.
-
-    Attributes:
-        model_name (str): Name of the model for identification purposes.
-        _init_model: Initializes an instance of the AmplifierModel.
-        _adjust_lr：Adjusts the learning rate of the optimizer based on the current epoch and configuration.
-        _post_process: Performs post-processing on the output and target data.
-        _process: Executes the model's forward pass and returns the output.
-    """
 
     def __init__(self, **kwargs):
         super(xPatch, self).__init__(MODEL_HYPER_PARAMS, **kwargs)

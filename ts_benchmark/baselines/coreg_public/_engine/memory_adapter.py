@@ -49,7 +49,6 @@ logger = logging.getLogger(__name__)
 
 
 class xPatchMemoryBackbone(xPatchModel):
-    """Expose xPatch through the common forecasting-backbone signature."""
 
     def forward(
         self,
@@ -62,7 +61,6 @@ class xPatchMemoryBackbone(xPatchModel):
 
 
 class MICNMemoryBackbone(MICN):
-    """Expose MICN through the common forecasting-backbone signature."""
 
     def forward(
         self,
@@ -202,7 +200,6 @@ class _IndexedWindowDataset(Dataset):
 
 
 class DLinearMemory(ModelBase):
-    """TFB adapter for DLinear with a parallel multivariate Memory branch."""
 
     MODEL_NAME = "DLinearMemory"
     TRAINING_MODE = "joint"
@@ -333,9 +330,6 @@ class DLinearMemory(ModelBase):
     def _backbone_checkpoint_metadata(self, train_data: pd.DataFrame) -> dict:
         config = {}
         for name, value in vars(self.config).items():
-            # Retrieval branches share the same frozen Backbone.
-            # Keep only Backbone-training configuration in this signature;
-            # multiscale Geometry controls belong to the outer retrieval branch.
             if (
                 name.startswith("memory_")
                 or name.startswith("Geometry_multiscale_")
@@ -373,15 +367,11 @@ class DLinearMemory(ModelBase):
 
     @staticmethod
     def _backbone_config_matches(left: dict, right: dict) -> bool:
-        """Compare the exact configuration that produced the backbone weights."""
         ignored_prefixes = ("Geometry_multiscale_", "coreg_")
         ignored_names = {
             "memory_seed",
-            # Batch size changes the loader, not the frozen Backbone weights.
             "batch_size",
             "memory_base_batch_size",
-            # Execution/retrieval metadata that never participates in the
-            # frozen Backbone forward pass or weight optimization.
             "Geometry_stream_rows",
         }
 
@@ -826,8 +816,6 @@ class DLinearMemory(ModelBase):
             if isinstance(value, (str, int, float, bool, type(None), list, tuple, dict))
             and name not in {
                 "memory_training_checkpoint_root",
-                # Execution-only batching does not affect trained weights.
-                # It is therefore excluded from the model-training signature.
                 "memory_valid_batch_size",
                 "memory_eval_runtime_batch_size",
             }
@@ -1067,14 +1055,12 @@ class DLinearMemory(ModelBase):
         return self._predict_batch(input_values, input_marks, target_marks)
 
 class DLinearSameChannelMemoryFrozenBase(DLinearMemory):
-    """Pretrained frozen DLinear with learned Memory fusion."""
 
     MODEL_NAME = "DLinearSameChannelMemoryFrozenBase"
     TRAINING_MODE = "frozen_base_fusion"
 
 
 class PatchTSTSameChannelMemoryFrozenBase(DLinearMemory):
-    """Pretrained frozen PatchTST with same-channel learned Memory fusion."""
 
     MODEL_NAME = "PatchTSTSameChannelMemoryFrozenBase"
     TRAINING_MODE = "frozen_base_fusion"
@@ -1082,7 +1068,6 @@ class PatchTSTSameChannelMemoryFrozenBase(DLinearMemory):
 
 
 class PatchMLPSameChannelMemoryFrozenBase(DLinearMemory):
-    """Pretrained frozen PatchMLP with same-channel learned Memory fusion."""
 
     MODEL_NAME = "PatchMLPSameChannelMemoryFrozenBase"
     TRAINING_MODE = "frozen_base_fusion"
@@ -1090,7 +1075,6 @@ class PatchMLPSameChannelMemoryFrozenBase(DLinearMemory):
 
 
 class AmplifierSameChannelMemoryFrozenBase(DLinearMemory):
-    """Pretrained frozen Amplifier with same-channel learned Memory fusion."""
 
     MODEL_NAME = "AmplifierSameChannelMemoryFrozenBase"
     TRAINING_MODE = "frozen_base_fusion"
@@ -1109,7 +1093,6 @@ class AmplifierSameChannelMemoryFrozenBase(DLinearMemory):
 
 
 class MICNSameChannelMemoryFrozenBase(DLinearMemory):
-    """Pretrained frozen MICN with same-channel learned Memory fusion."""
 
     MODEL_NAME = "MICNSameChannelMemoryFrozenBase"
     TRAINING_MODE = "frozen_base_fusion"
@@ -1117,7 +1100,6 @@ class MICNSameChannelMemoryFrozenBase(DLinearMemory):
 
 
 class xPatchSameChannelMemoryFrozenBase(DLinearMemory):
-    """Pretrained frozen xPatch with same-channel learned Memory fusion."""
 
     MODEL_NAME = "xPatchSameChannelMemoryFrozenBase"
     TRAINING_MODE = "frozen_base_fusion"
@@ -1164,7 +1146,6 @@ class xPatchSameChannelMemoryFrozenBase(DLinearMemory):
 
 
 class iTransformerSameChannelMemoryFrozenBase(DLinearMemory):
-    """Pretrained frozen iTransformer with learned Memory fusion."""
 
     MODEL_NAME = "iTransformerSameChannelMemoryFrozenBase"
     TRAINING_MODE = "frozen_base_fusion"

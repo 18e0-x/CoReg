@@ -3,20 +3,13 @@ from torch import nn
 
 
 class DEMA(nn.Module):
-    """
-    Double Exponential Moving Average (DEMA) block to highlight the trend of time series
-    """
 
     def __init__(self, alpha, beta):
         super(DEMA, self).__init__()
-        # self.alpha = nn.Parameter(alpha)    # Learnable alpha
-        # self.beta = nn.Parameter(beta)      # Learnable beta
         self.alpha = alpha
         self.beta = beta
 
     def forward(self, x):
-        # self.alpha.data.clamp_(0, 1)        # Clamp learnable alpha to [0, 1]
-        # self.beta.data.clamp_(0, 1)         # Clamp learnable beta to [0, 1]
         alpha = self.alpha.to(x.device) if isinstance(self.alpha, torch.Tensor) else self.alpha
         beta = self.beta.to(x.device) if isinstance(self.beta, torch.Tensor) else self.beta
         s_prev = x[:, 0, :]

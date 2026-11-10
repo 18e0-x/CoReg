@@ -15,6 +15,7 @@ implementations:
 - xPatch
 - MICN
 - Amplifier
+- DTAF
 
 The corresponding CoReG models are:
 
@@ -24,6 +25,7 @@ The corresponding CoReG models are:
 - `xPatchCoReG`
 - `MICNCoReG`
 - `AmplifierCoReG`
+- `DTAFCoReG`
 
 Each CoReG model uses the same backbone implementation and TFB data contract
 as its original counterpart. The CoReG module adds the complete formal memory
@@ -53,9 +55,40 @@ under `config/`. Raw and CoReG models are selected through the normal TFB model
 configuration. Datasets, caches, checkpoints, logs, and result directories
 should be stored outside the source tree.
 
+### DTAF
+
+The native `dtaf.DTAF` and `coreg_public.DTAFCoReG` adapters are available.
+DTAFCoReG pretrains with the native dual-forward MAE, consistency and KL
+objective, then freezes that Backbone for the public CoReG stage. It can reuse
+a matching saved Anchor instead of pretraining again.
+
+For example, from the repository root in Bash:
+
+```bash
+python scripts/run_benchmark.py \
+  --config-path rolling_forecast_config.json \
+  --data-name-list ETTh1.csv \
+  --strategy-args '{"horizon":96}' --seed 2027 \
+  --model-name coreg_public.DTAFCoReG \
+  --model-hyper-params "$(cat config/dtaf_etth1_pl96.json)" \
+  --num-workers 1 --timeout 60000 --save-path ETTh1/DTAFCoReG
+```
+
+Use `--model-name dtaf.DTAF` for the native Backbone. The example JSON contains
+model hyperparameters, not an evaluation config. Place ETTh1 in the existing
+TFB `dataset/forecasting/` layout (or link that directory to external data).
+For Windows, Python usage, cache reuse, microbatching and the scope of
+reproduction, see [DTAF integration](docs/dtaf.md).
+
+Run the synthetic integration tests without benchmark data:
+
+```bash
+python -m unittest discover -s tests -v
+```
+
 ## Source layout
 
 `ts_benchmark/baselines/` contains the original backbone implementations.
 `ts_benchmark/baselines/coreg_public/` contains the standalone CoReG module and
-the six TFB adapters. `config/` contains forecast configurations and
+the seven TFB adapters. `config/` contains forecast configurations and
 `scripts/run_benchmark.py` is the TFB execution entry point.

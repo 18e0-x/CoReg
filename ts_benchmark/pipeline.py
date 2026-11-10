@@ -1,4 +1,3 @@
-# -*- coding: utf-8 -*-
 from dataclasses import dataclass
 from functools import reduce
 from operator import and_
@@ -19,9 +18,7 @@ from ts_benchmark.utils.parallel import ParallelBackend
 
 @dataclass
 class DatasetInfo:
-    # the possible values of the meta-info field 'size'
     size_value: List
-    # the class of data source for this dataset
     datasrc_class: Type[DataSource]
 
 
@@ -42,20 +39,8 @@ PREDEFINED_DATASETS = {
 def filter_data(
     metadata: pd.DataFrame, size_value: List[str], feature_dict: Optional[Dict] = None
 ) -> List[str]:
-    """
-    Filters the dataset based on given filters
-
-    :param metadata: The meta information DataFrame.
-    :param size_value: The allowed values of the 'size' meta-info field.
-    :param feature_dict: A dictionary of filters where each key is a meta-info field
-        and the corresponding value is the field value to keep. If None is given,
-        no extra filter is applied.
-    :return:
-    """
-    # Remove items with a value of None in feature_dict
     feature_dict = {k: v for k, v in feature_dict.items() if v is not None}
 
-    # Use the reduce and and_ functions to filter data file names that meet the criteria
     filt_metadata = metadata
     if feature_dict is not None:
         filt_metadata = metadata[
@@ -67,15 +52,6 @@ def filter_data(
 
 
 def _get_model_names(model_names: List[str]):
-    """
-    Rename models if there exists duplications.
-
-    If a model A appears multiple times in the list, each appearance will be renamed to
-    `A`, `A_1`, `A_2`, ...
-
-    :param model_names: A list of model names.
-    :return: The renamed list of model names.
-    """
     s = pd.Series(model_names)
     cumulative_counts = s.groupby(s).cumcount()
     return [
@@ -89,17 +65,6 @@ def pipeline(
     model_config: dict,
     evaluation_config: dict,
 ) -> List[str]:
-    """
-    Execute the benchmark pipeline process
-
-    The pipline includes loading data, building models, evaluating models, and generating reports.
-
-    :param data_config: Configuration for data loading.
-    :param model_config: Configuration for model construction.
-    :param evaluation_config: Configuration for model evaluation.
-    """
-    # prepare data
-    # TODO: move these code into the data module, after the pipeline interface is unified
     dataset_name_list = data_config.get("data_set_name", ["small_forecast"])
     if not dataset_name_list:
         dataset_name_list = ["small_forecast"]
@@ -135,7 +100,6 @@ def pipeline(
     data_server = GlobalStorageDataServer(data_src, ParallelBackend())
     data_server.start_async()
 
-    # modeling
     model_factory_list = get_models(model_config)
 
     result_list = [

@@ -37,14 +37,8 @@ class IEBlock(nn.Module):
 
 
 class LightTS(nn.Module):
-    """
-    Paper link: https://arxiv.org/abs/2207.01186
-    """
 
     def __init__(self, configs, chunk_size=24):
-        """
-        chunk_size: int, reshape T into [num_chunks, chunk_size]
-        """
         super(LightTS, self).__init__()
         self.task_name = configs.task_name
         self.seq_len = configs.seq_len
@@ -112,14 +106,12 @@ class LightTS(nn.Module):
         highway = self.ar(x.permute(0, 2, 1))
         highway = highway.permute(0, 2, 1)
 
-        # continuous sampling
         x1 = x.reshape(B, self.num_chunks, self.chunk_size, N)
         x1 = x1.permute(0, 3, 2, 1)
         x1 = x1.reshape(-1, self.chunk_size, self.num_chunks)
         x1 = self.layer_1(x1)
         x1 = self.chunk_proj_1(x1).squeeze(dim=-1)
 
-        # interval sampling
         x2 = x.reshape(B, self.chunk_size, self.num_chunks, N)
         x2 = x2.permute(0, 3, 1, 2)
         x2 = x2.reshape(-1, self.chunk_size, self.num_chunks)
@@ -148,11 +140,10 @@ class LightTS(nn.Module):
     def classification(self, x_enc, x_mark_enc):
         enc_out = self.encoder(x_enc)
 
-        # Output
         output = enc_out.reshape(
             enc_out.shape[0], -1
-        )  # (batch_size, seq_length * d_model)
-        output = self.projection(output)  # (batch_size, num_classes)
+        )
+        output = self.projection(output)
         return output
 
     def forward(self, x_enc, x_mark_enc, x_dec, x_mark_dec, mask=None):
@@ -161,14 +152,14 @@ class LightTS(nn.Module):
             or self.task_name == "short_term_forecast"
         ):
             dec_out = self.forecast(x_enc, x_mark_enc, x_dec, x_mark_dec)
-            return dec_out[:, -self.pred_len :, :]  # [B, L, D]
+            return dec_out[:, -self.pred_len :, :]
         if self.task_name == "imputation":
             dec_out = self.imputation(x_enc, x_mark_enc, x_dec, x_mark_dec, mask)
-            return dec_out  # [B, L, D]
+            return dec_out
         if self.task_name == "anomaly_detection":
             dec_out = self.anomaly_detection(x_enc)
-            return dec_out  # [B, L, D]
+            return dec_out
         if self.task_name == "classification":
             dec_out = self.classification(x_enc, x_mark_enc)
-            return dec_out  # [B, N]
+            return dec_out
         return None

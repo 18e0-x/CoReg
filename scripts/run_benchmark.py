@@ -1,4 +1,3 @@
-# -*- coding: utf-8 -*-
 import argparse
 import json
 import logging
@@ -23,9 +22,6 @@ warnings.filterwarnings("ignore")
 
 
 def str_to_bool(value: str) -> bool:
-    """
-    Converts a string to a boolean: True for 'True', '1', or 'T'; False for 'False', '0', or 'F'.
-    """
     if value.lower() in ["true", "1", "t"]:
         return True
     elif value.lower() in ["false", "0", "f"]:
@@ -35,9 +31,6 @@ def str_to_bool(value: str) -> bool:
 
 
 def build_data_config(args: argparse.Namespace, config_data: Dict) -> Dict:
-    """
-    Builds the data loader config from commandline arguments and configuration dict
-    """
     data_config = config_data["data_config"]
     data_config["data_name_list"] = args.data_name_list
     if args.data_set_name is not None:
@@ -46,9 +39,6 @@ def build_data_config(args: argparse.Namespace, config_data: Dict) -> Dict:
 
 
 def build_model_config(args: argparse.Namespace, config_data: Dict) -> Dict:
-    """
-    Builds the model config from commandline arguments and configuration dict
-    """
     model_config = config_data.get("model_config", None)
 
     if args.adapter is not None:
@@ -93,9 +83,6 @@ def build_model_config(args: argparse.Namespace, config_data: Dict) -> Dict:
 
 
 def build_evaluation_config(args: argparse.Namespace, config_data: Dict) -> Dict:
-    """
-    Builds the evaluation config from commandline arguments and configuration dict
-    """
     evaluation_config = config_data["evaluation_config"]
     evaluation_config["save_path"] = args.save_path
 
@@ -123,9 +110,6 @@ def build_evaluation_config(args: argparse.Namespace, config_data: Dict) -> Dict
 
 
 def init_worker(env: Dict) -> NoReturn:
-    """
-    An initializer function for each worker that does some global setup
-    """
     sys.path.insert(0, THIRD_PARTY_PATH)
     torch.set_num_threads(1)
 
@@ -135,7 +119,6 @@ if __name__ == "__main__":
         description="run_benchmark",
         formatter_class=argparse.ArgumentDefaultsHelpFormatter,
     )
-    # script name
     parser.add_argument(
         "--config-path",
         type=str,
@@ -160,7 +143,6 @@ if __name__ == "__main__":
         "only takes effect when data_name_list is not specified",
     )
 
-    # model_config
     parser.add_argument(
         "--adapter",
         type=str,
@@ -187,7 +169,6 @@ if __name__ == "__main__":
         ),
     )
 
-    # evaluation_config
     parser.add_argument(
         "--metrics",
         type=str,
@@ -219,7 +200,6 @@ if __name__ == "__main__":
         "'none': No deterministic behavior is applied.",
     )
 
-    # evaluation engine
     parser.add_argument(
         "--eval-backend",
         type=str,
@@ -246,7 +226,6 @@ if __name__ == "__main__":
         default=os.cpu_count(),
         help="Number of evaluation workers",
     )
-    # TODO: should timeout be part of the configuration file?
     parser.add_argument(
         "--timeout",
         type=float,

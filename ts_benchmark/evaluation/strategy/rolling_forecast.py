@@ -1,4 +1,3 @@
-# -*- coding: utf-8 -*-
 import itertools
 import shutil
 import tempfile
@@ -33,13 +32,6 @@ class RollingForecastEvalBatchMaker:
         self.covariates = covariates
 
     def make_batch_predict(self, batch_size: int, win_size: int) -> dict:
-        """
-        Return a batch of data with index and column to be used for batch prediction.
-
-        :param batch_size: The size of batch.
-        :param win_size: The length of data used for prediction.
-        :return: a batch of data and its time stamps.
-        """
         index_list = self.index_list[
             self.current_sample_count : self.current_sample_count + batch_size
         ]
@@ -64,12 +56,6 @@ class RollingForecastEvalBatchMaker:
         }
 
     def make_batch_eval(self, horizon: int) -> dict:
-        """
-        Return all data to be used for batch evaluation.
-
-        :param horizon: The size of horizon.
-        :return: All data to be used for batch evaluation.
-        """
         series = self.series.values
         test_batch = self._make_batch_data(series, np.array(self.index_list), horizon)
         covariates_batch = self._make_batch_covariates(
@@ -81,13 +67,6 @@ class RollingForecastEvalBatchMaker:
         }
 
     def _make_batch_covariates(self, index_list: np.ndarray, win_size: int) -> Dict:
-        """
-        Create a batch of covariates
-
-        :param index_list: An array of starting indices for each window.
-        :param win_size: The size of each window.
-        :return: A batch of covariates.
-        """
         covariates = {} if self.covariates is None else self.covariates
         covariates_batch = {}
         if covariates.get("exog") is not None:
@@ -100,25 +79,12 @@ class RollingForecastEvalBatchMaker:
     def _make_batch_data(
         data: Any, index_list: np.ndarray, win_size: int
     ) -> np.ndarray:
-        """
-        Create a batch of data
-
-        :param data: Array_like. Array to create the batch.
-        :param index_list: An array of starting indices for each window.
-        :param win_size: The size of each window.
-        :return: A batch of data.
-        """
         windows = sliding_window_view(data, window_shape=(win_size, *data.shape[1:]))
         data_batch = windows[index_list]
         data_batch = np.squeeze(data_batch, axis=tuple(range(1, np.ndim(data))))
         return data_batch
 
     def has_more_batches(self) -> bool:
-        """
-        Check if there are more batches to process.
-
-        :return: True if there are more batches, False otherwise.
-        """
         return self.current_sample_count < len(self.index_list)
 
 
@@ -127,52 +93,13 @@ class RollingForecastPredictBatchMaker(BatchMaker):
         self._batch_maker = batch_maker
 
     def make_batch(self, batch_size: int, win_size: int) -> dict:
-        """
-        Return a batch of data to be used for batch prediction.
-
-        :param batch_size: The size of batch.
-        :param win_size: The length of data used for prediction.
-        :return: A batch of data.
-        """
         return self._batch_maker.make_batch_predict(batch_size, win_size)
 
     def has_more_batches(self) -> bool:
-        """
-        Check if there are more batches to process.
-
-        :return: True if there are more batches, False otherwise.
-        """
         return self._batch_maker.has_more_batches()
 
 
 class RollingForecast(ForecastingStrategy):
-    """
-    Rolling forecast strategy class
-
-    This strategy defines a forecasting task that fits once on the training set and
-    forecasts on the testing set in a rolling window style.
-
-    The required strategy configs include:
-
-    - horizon (int): The length of each prediction;
-    - tv_ratio (float): The ratio of the train-validation series when performing
-      train-test split;
-    - train_ratio_in_tv (float): The ratio of the training series when performing
-      train-validation split;
-    - stride (int): Rolling stride, i.e. the interval between two windows;
-    - num_rollings (int): The maximum number of steps to forecast;
-
-    The accepted metrics include all regression metrics.
-
-    The return fields other than the specified metrics are (in order):
-
-    - FieldNames.FILE_NAME: The name of the series;
-    - FieldNames.FIT_TIME: The training time;
-    - FieldNames.INFERENCE_TIME: The inference time;
-    - FieldNames.ACTUAL_DATA: The true test data, encoded as a string.
-    - FieldNames.INFERENCE_DATA: The predicted data, encoded as a string.
-    - FieldNames.LOG_INFO: Any log returned by the evaluator.
-    """
 
     REQUIRED_CONFIGS = [
         "horizon",
@@ -188,15 +115,6 @@ class RollingForecast(ForecastingStrategy):
     def _get_index(
         train_length: int, test_length: int, horizon: int, stride: int
     ) -> List[int]:
-        """
-        Get the index list of the rolling windows.
-
-        :param train_length: Training data length.
-        :param test_length: Test data length.
-        :param horizon: Prediction length.
-        :param stride: Rolling stride.
-        :return: Index list of the rolling windows.
-        """
         data_len = train_length + test_length
         index_list = list(range(train_length, data_len - horizon + 1, stride)) + (
             [data_len - horizon] if (test_length - horizon) % stride != 0 else []
@@ -209,15 +127,6 @@ class RollingForecast(ForecastingStrategy):
         meta_info: Optional[pd.Series],
         tv_ratio: float,
     ) -> Tuple[int, int]:
-        """
-        Gets the size of the train-validation series and the test series
-
-        :param series: Target series.
-        :param meta_info: Meta-information of the target series.
-        :param tv_ratio: The ratio of the train-validation series when performing
-            train-test split;
-        :return: The length of the train-validation series, and the length of the test series.
-        """
         data_len = int(self._get_meta_info(meta_info, "length", len(series)))
         train_length = int(tv_ratio * data_len)
         test_length = data_len - train_length
@@ -234,15 +143,6 @@ class RollingForecast(ForecastingStrategy):
         model_factory: ModelFactory,
         series_name: str,
     ) -> List:
-        """
-        The entry function of execution pipeline of forecasting tasks
-
-        :param series: Target series to evaluate.
-        :param meta_info: The corresponding meta-info.
-        :param model_factory: The factory to create models.
-        :param series_name: the name of the target series.
-        :return: The evaluation results.
-        """
         model = model_factory()
         if model.batch_forecast.__annotations__.get("not_implemented_batch"):
             return self._eval_sample(series, meta_info, model, series_name)
@@ -256,15 +156,6 @@ class RollingForecast(ForecastingStrategy):
         model: ModelBase,
         series_name: str,
     ) -> List:
-        """
-        The sample execution pipeline of forecasting tasks.
-
-        :param series: Target series to evaluate.
-        :param meta_info: The corresponding meta-info.
-        :param model: The model used for prediction.
-        :param series_name: the name of the target series.
-        :return: The evaluation results.
-        """
         target_channel = self._get_scalar_config_value("target_channel", series_name)
         stride = self._get_scalar_config_value("stride", series_name)
         horizon = self._get_scalar_config_value("horizon", series_name)
@@ -350,15 +241,6 @@ class RollingForecast(ForecastingStrategy):
         model: ModelBase,
         series_name: str,
     ) -> List:
-        """
-        The batch execution pipeline of forecasting tasks.
-
-        :param series: Target series to evaluate.
-        :param meta_info: The corresponding meta-info.
-        :param model: The model used for prediction.
-        :param series_name: The name of the target series.
-        :return: The evaluation results.
-        """
         target_channel = self._get_scalar_config_value("target_channel", series_name)
         stride = self._get_scalar_config_value("stride", series_name)
         horizon = self._get_scalar_config_value("horizon", series_name)

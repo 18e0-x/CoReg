@@ -56,7 +56,6 @@ class OutputAffineGate(nn.Module):
 
 
 class MultivariateMemoryBranch(nn.Module):
-    """Channel-independent Memory branch with a shared predictive encoder and GMB."""
 
     CACHE_VERSION = 2
 
@@ -186,6 +185,7 @@ class MultivariateMemoryBranch(nn.Module):
         self.encoder_cache_source: str | None = None
         self.encoder_cache_reused = False
         self.cache_used = False
+        self.loaded_cache_version = None
         self._prepared = False
 
     def _truth_keys(self, x: torch.Tensor) -> torch.Tensor:
@@ -244,7 +244,6 @@ class MultivariateMemoryBranch(nn.Module):
         query_keys: torch.Tensor,
         memory_keys: torch.Tensor,
     ) -> tuple[torch.Tensor, torch.Tensor]:
-        """Optional shared metric transform; production retrieval is identity."""
         return query_keys, memory_keys
 
     def _project_topk_future(
@@ -467,7 +466,6 @@ class MultivariateMemoryBranch(nn.Module):
     def _select_stratified_medoid_memory_pairs(
         self, features: torch.Tensor
     ) -> torch.Tensor:
-        """Select one learned-representation medoid per temporal stratum."""
         pair_count = int(features.shape[0])
         memory_size = min(self.gmb_size, pair_count)
         if memory_size == pair_count:
@@ -498,7 +496,6 @@ class MultivariateMemoryBranch(nn.Module):
     def _select_information_arc_memory_pairs(
         self, features: torch.Tensor
     ) -> torch.Tensor:
-        """Sample equal mass on a chronology plus learned-change information axis."""
         pair_count = int(features.shape[0])
         memory_size = min(self.gmb_size, pair_count)
         if memory_size == pair_count:
@@ -689,6 +686,7 @@ class MultivariateMemoryBranch(nn.Module):
             payload = torch.load(cache_path, map_location="cpu")
             if not self._metadata_matches(payload.get("metadata", {}), metadata):
                 raise ValueError(f"Memory cache metadata mismatch: {cache_path}")
+            self.loaded_cache_version = payload.get('metadata', {}).get('version')
             self.encoder.load_state_dict(payload["encoder_state"])
             self.memory_keys = payload["memory_keys"].float().contiguous()
             self.memory_future = payload["memory_future"].float().contiguous()

@@ -4,9 +4,6 @@ from ..layers.RevIN import RevIN
 
 
 class moving_avg(nn.Module):
-    """
-    Moving average block to highlight the trend of time series
-    """
 
     def __init__(self, kernel_size, stride):
         super(moving_avg, self).__init__()
@@ -14,7 +11,6 @@ class moving_avg(nn.Module):
         self.avg = nn.AvgPool1d(kernel_size=kernel_size, stride=stride, padding=0)
 
     def forward(self, x):
-        # padding on the both ends of time series
         front = x[:, 0:1, :].repeat(1, (self.kernel_size - 1) // 2, 1)
         end = x[:, -1:, :].repeat(1, (self.kernel_size - 1) // 2, 1)
         x = torch.cat([front, x, end], dim=1)
@@ -24,9 +20,6 @@ class moving_avg(nn.Module):
 
 
 class series_decomp(nn.Module):
-    """
-    Series decomposition block
-    """
 
     def __init__(self, kernel_size):
         super(series_decomp, self).__init__()
@@ -69,7 +62,6 @@ class AmplifierModel(nn.Module):
             nn.Linear(self.hidden_size, self.pred_len),
         )
 
-        # SCI block
         self.SCI = configs.SCI
         self.extract_common_pattern = nn.Sequential(
             nn.Linear(self.channels, self.channels),
@@ -92,27 +84,22 @@ class AmplifierModel(nn.Module):
     def forward(self, x, x_mark_enc, x_dec, x_mark_dec, mask=None):
         B, T, C = x.size()
 
-        # RevIN
         z = x
         z = self.revin_layer(z, "norm")
         x = z
 
-        # Energy Amplification Block
-        x_fft = torch.fft.rfft(x, dim=1)  # domain conversion
-        x_inverse_fft = torch.flip(x_fft, dims=[1])  # flip the spectrum
+        x_fft = torch.fft.rfft(x, dim=1)
+        x_inverse_fft = torch.flip(x_fft, dims=[1])
         x_inverse_fft = x_inverse_fft * self.mask_matrix
         x_amplifier_fft = x_fft + x_inverse_fft
         x_amplifier = torch.fft.irfft(x_amplifier_fft, dim=1)
 
-        # SCI block
         if self.SCI:
             x = x_amplifier
-            # extract common pattern
             common_pattern = self.extract_common_pattern(x)
             common_pattern = self.model_common_pattern(
                 common_pattern.permute(0, 2, 1)
             ).permute(0, 2, 1)
-            # model specific pattern
             specififc_pattern = x - common_pattern.repeat(1, 1, C)
             specififc_pattern = self.model_spacific_pattern(
                 specififc_pattern.permute(0, 2, 1)
@@ -121,13 +108,11 @@ class AmplifierModel(nn.Module):
             x = specififc_pattern + common_pattern.repeat(1, 1, C)
             x_amplifier = x
 
-        # Seasonal Trend Forecaster
         seasonal, trend = self.decompsition(x_amplifier)
         seasonal = self.linear_seasonal(seasonal.permute(0, 2, 1)).permute(0, 2, 1)
         trend = self.linear_trend(trend.permute(0, 2, 1)).permute(0, 2, 1)
         out_amplifier = seasonal + trend
 
-        # Energy Restoration Block
         out_amplifier_fft = torch.fft.rfft(out_amplifier, dim=1)
         x_inverse_fft = self.freq_linear(x_inverse_fft.permute(0, 2, 1)).permute(
             0, 2, 1
@@ -135,7 +120,6 @@ class AmplifierModel(nn.Module):
         out_fft = out_amplifier_fft - x_inverse_fft
         out = torch.fft.irfft(out_fft, dim=1)
 
-        # inverse RevIN
         z = out
         z = self.revin_layer(z, "denorm")
         out = z

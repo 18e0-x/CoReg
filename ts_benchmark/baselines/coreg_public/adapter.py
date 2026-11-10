@@ -1,4 +1,3 @@
-"""Public TFB adapters for the six supported forecasting backbones."""
 from __future__ import annotations
 
 from ._engine.memory_adapter import (
@@ -10,6 +9,7 @@ from ._engine.memory_adapter import (
     xPatchSameChannelMemoryFrozenBase,
 )
 from ._engine.time_geometry import MultiscaleRetrievalGeometryModel
+from .dtaf import DTAFCoReG
 
 
 class _CoReGMixin:
@@ -52,6 +52,7 @@ BACKBONE_ADAPTERS = {
         xPatchCoReG,
         MICNCoReG,
         AmplifierCoReG,
+        DTAFCoReG,
     )
 }
 

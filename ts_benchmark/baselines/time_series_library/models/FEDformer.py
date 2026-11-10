@@ -16,17 +16,8 @@ from ..layers.Autoformer_EncDec import (
 
 
 class FEDformer(nn.Module):
-    """
-    FEDformer performs the attention mechanism on frequency domain and achieved O(N) complexity
-    Paper link: https://proceedings.mlr.press/v162/zhou22g.html
-    """
 
     def __init__(self, configs, version="fourier", mode_select="random", modes=32):
-        """
-        version: str, for FEDformer, there are two versions to choose, options: [Fourier, Wavelets].
-        mode_select: str, for FEDformer, there are two mode selection method, options: [random, low].
-        modes: int, modes to be selected.
-        """
         super(FEDformer, self).__init__()
         self.task_name = configs.task_name
         self.seq_len = configs.seq_len
@@ -37,7 +28,6 @@ class FEDformer(nn.Module):
         self.mode_select = mode_select
         self.modes = modes
 
-        # Decomp
         self.decomp = series_decomp(configs.moving_avg)
         self.enc_embedding = DataEmbedding(
             configs.enc_in,
@@ -95,12 +85,11 @@ class FEDformer(nn.Module):
                 mode_select_method=self.mode_select,
                 num_heads=configs.n_heads,
             )
-        # Encoder
         self.encoder = Encoder(
             [
                 EncoderLayer(
                     AutoCorrelationLayer(
-                        encoder_self_att,  # instead of multi-head attention in transformer
+                        encoder_self_att,
                         configs.d_model,
                         configs.n_heads,
                     ),
@@ -114,7 +103,6 @@ class FEDformer(nn.Module):
             ],
             norm_layer=my_Layernorm(configs.d_model),
         )
-        # Decoder
         self.decoder = Decoder(
             [
                 DecoderLayer(
@@ -149,48 +137,37 @@ class FEDformer(nn.Module):
             )
 
     def forecast(self, x_enc, x_mark_enc, x_dec, x_mark_dec):
-        # decomp init
         mean = torch.mean(x_enc, dim=1).unsqueeze(1).repeat(1, self.pred_len, 1)
-        seasonal_init, trend_init = self.decomp(x_enc)  # x - moving_avg, moving_avg
-        # decoder input
+        seasonal_init, trend_init = self.decomp(x_enc)
         trend_init = torch.cat([trend_init[:, -self.label_len :, :], mean], dim=1)
         seasonal_init = F.pad(
             seasonal_init[:, -self.label_len :, :], (0, 0, 0, self.pred_len)
         )
-        # enc
         enc_out = self.enc_embedding(x_enc, x_mark_enc)
         dec_out = self.dec_embedding(seasonal_init, x_mark_dec)
         enc_out, attns = self.encoder(enc_out, attn_mask=None)
-        # dec
         seasonal_part, trend_part = self.decoder(
             dec_out, enc_out, x_mask=None, cross_mask=None, trend=trend_init
         )
-        # final
         dec_out = trend_part + seasonal_part
         return dec_out
 
     def imputation(self, x_enc, x_mark_enc, x_dec, x_mark_dec, mask):
-        # enc
         enc_out = self.enc_embedding(x_enc, x_mark_enc)
         enc_out, attns = self.encoder(enc_out, attn_mask=None)
-        # final
         dec_out = self.projection(enc_out)
         return dec_out
 
     def anomaly_detection(self, x_enc):
-        # enc
         enc_out = self.enc_embedding(x_enc, None)
         enc_out, attns = self.encoder(enc_out, attn_mask=None)
-        # final
         dec_out = self.projection(enc_out)
         return dec_out
 
     def classification(self, x_enc, x_mark_enc):
-        # enc
         enc_out = self.enc_embedding(x_enc, None)
         enc_out, attns = self.encoder(enc_out, attn_mask=None)
 
-        # Output
         output = self.act(enc_out)
         output = self.dropout(output)
         output = output * x_mark_enc.unsqueeze(-1)
@@ -204,14 +181,14 @@ class FEDformer(nn.Module):
             or self.task_name == "short_term_forecast"
         ):
             dec_out = self.forecast(x_enc, x_mark_enc, x_dec, x_mark_dec)
-            return dec_out[:, -self.pred_len :, :]  # [B, L, D]
+            return dec_out[:, -self.pred_len :, :]
         if self.task_name == "imputation":
             dec_out = self.imputation(x_enc, x_mark_enc, x_dec, x_mark_dec, mask)
-            return dec_out  # [B, L, D]
+            return dec_out
         if self.task_name == "anomaly_detection":
             dec_out = self.anomaly_detection(x_enc)
-            return dec_out  # [B, L, D]
+            return dec_out
         if self.task_name == "classification":
             dec_out = self.classification(x_enc, x_mark_enc)
-            return dec_out  # [B, N]
+            return dec_out
         return None

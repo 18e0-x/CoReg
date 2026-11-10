@@ -8,7 +8,6 @@ from ts_benchmark.baselines.coreg_public._engine.geometry_branch import Geometry
 
 
 class GeometryLearnedFusion(nn.Module):
-    """Per-sample, per-channel learned fusion for the final CoReG model."""
 
     def __init__(self, topk: int, hidden_dim: int):
         super().__init__()
@@ -39,7 +38,6 @@ class GeometryLearnedFusion(nn.Module):
 
 
 class GeometryModel(DLinearMemoryModel):
-    """Final Learned architecture with an interchangeable forecasting Backbone."""
 
     def __init__(self, configs, backbone_class: type[nn.Module]):
         nn.Module.__init__(self)
