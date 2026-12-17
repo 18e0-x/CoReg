@@ -1,37 +1,15 @@
 # CoReG
 
-CoReG is a complete retrieval module for the TFB time-series forecasting
-runtime. It keeps the original implementations of the supported forecasting
-backbones and provides a formal CoReG integration for each one.
+CoReG combines multiscale temporal retrieval (TimeGeo) with retrieval trained
+on cross-variable role responses (RoleGeo). Both paths retrieve historical
+futures for the target variable. Each path combines its prediction with
+the same frozen backbone forecast. The final prediction averages the two views.
 
 ## Supported models
 
-The original backbones are available through the existing TFB baseline
-implementations:
-
-- DLinear
-- PatchMLP
-- iTransformer
-- xPatch
-- MICN
-- Amplifier
-- DTAF
-
-The corresponding CoReG models are:
-
-- `DLinearCoReG`
-- `PatchMLPCoReG`
-- `iTransformerCoReG`
-- `xPatchCoReG`
-- `MICNCoReG`
-- `AmplifierCoReG`
-- `DTAFCoReG`
-
-Each CoReG model uses the same backbone implementation and TFB data contract
-as its original counterpart. The CoReG module adds the complete formal memory
-and retrieval path: predictive memory construction, fixed `(4, 2, 1)` temporal
-geometry, relational geometry, same-channel retrieval, independent readout,
-and dual-path fusion.
+The TFB adapters in `coreg_public` are `DLinearCoReG`, `PatchMLPCoReG`,
+`iTransformerCoReG`, `xPatchCoReG`, `MICNCoReG`, `AmplifierCoReG` and
+`DTAFCoReG`.
 
 ## Installation
 
@@ -74,17 +52,23 @@ python scripts/run_benchmark.py \
   --num-workers 1 --timeout 60000 --save-path ETTh1/DTAFCoReG
 ```
 
-Use `--model-name dtaf.DTAF` for the native Backbone. The example JSON contains
-model hyperparameters, not an evaluation config. Place ETTh1 in the existing
-TFB `dataset/forecasting/` layout (or link that directory to external data).
-For Windows, Python usage, cache reuse, microbatching and the scope of
-reproduction, see [DTAF integration](docs/dtaf.md).
+Place `ETTh1.csv` in `dataset/forecasting/`. Use `--model-name dtaf.DTAF`
+for the native backbone. The example uses a 720-step input and a 96-step
+forecast. For other tasks, set both the strategy horizon and model
+`pred_len` and supply the corresponding backbone settings.
 
-Run the synthetic integration tests without benchmark data:
+## Reproducibility
 
-```bash
-python -m unittest discover -s tests -v
-```
+RoleGeo uses L2-normalized encoder outputs for both queries and stored
+keys. Cross-variable relations guide contrastive training. This corrects
+the variable-specific key offset in the earlier public implementation.
+Use a fresh `memory_cache_root` and retrain fusion when upgrading.
+RoleGeo cache version 7 rejects older cache metadata. Matching frozen
+backbone checkpoints can still be reused via `memory_backbone_checkpoint_root`.
+
+The repository includes an example configuration. Datasets, trained
+checkpoints and experiment outputs are external. The full benchmark has
+not been rerun with this public revision.
 
 ## Source layout
 
