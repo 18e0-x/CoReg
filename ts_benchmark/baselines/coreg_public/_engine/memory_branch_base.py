@@ -185,7 +185,6 @@ class MultivariateMemoryBranch(nn.Module):
         self.encoder_cache_source: str | None = None
         self.encoder_cache_reused = False
         self.cache_used = False
-        self.loaded_cache_version = None
         self._prepared = False
 
     def _truth_keys(self, x: torch.Tensor) -> torch.Tensor:
@@ -193,12 +192,7 @@ class MultivariateMemoryBranch(nn.Module):
 
     @staticmethod
     def _metadata_matches(actual: dict[str, Any], expected: dict[str, Any]) -> bool:
-        for key, value in expected.items():
-            if key == "version" or key.startswith("relational_predictive_contrast_"):
-                continue
-            if actual.get(key) != value:
-                return False
-        return True
+        return actual == expected
 
     @property
     def total_window(self) -> int:
@@ -686,7 +680,6 @@ class MultivariateMemoryBranch(nn.Module):
             payload = torch.load(cache_path, map_location="cpu")
             if not self._metadata_matches(payload.get("metadata", {}), metadata):
                 raise ValueError(f"Memory cache metadata mismatch: {cache_path}")
-            self.loaded_cache_version = payload.get('metadata', {}).get('version')
             self.encoder.load_state_dict(payload["encoder_state"])
             self.memory_keys = payload["memory_keys"].float().contiguous()
             self.memory_future = payload["memory_future"].float().contiguous()

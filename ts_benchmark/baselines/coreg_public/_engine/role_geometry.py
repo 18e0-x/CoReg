@@ -25,7 +25,7 @@ logger = logging.getLogger(__name__)
 
 class RelationalPredictiveContrastGeometryBranch(GeometryBranch):
 
-    CACHE_VERSION = 6
+    CACHE_VERSION = 7
     def __init__(self, configs):
         super().__init__(configs)
         self.relational_max_peers = 0
@@ -51,7 +51,6 @@ class RelationalPredictiveContrastGeometryBranch(GeometryBranch):
             "negative_edges": 0,
             "effective_peers_mean": 0.0,
         }
-        self._prepared_relation_weights: torch.Tensor | None = None
         self._prepared_coherence: torch.Tensor | None = None
         self._prepared_relative_values: torch.Tensor | None = None
         self._prepared_values_device: torch.Tensor | None = None
@@ -122,21 +121,6 @@ class RelationalPredictiveContrastGeometryBranch(GeometryBranch):
                 self.relational_max_peers
             )
         return metadata
-
-    def _truth_keys(self, x: torch.Tensor) -> torch.Tensor:
-        keys = super()._truth_keys(x)
-        weights = self._prepared_relation_weights
-        if weights is None:
-            return keys
-        indices = torch.arange(1, self.channels + 1, device=weights.device,
-                               dtype=weights.dtype)
-        signal = (weights * indices.unsqueeze(0)).sum(dim=1)
-        bias = (0.05 * signal / signal.abs().mean().clamp_min(1e-6)).to(keys)
-        if keys.ndim == 2 and keys.shape[0] % self.channels == 0:
-            keys = keys.clone()
-            keys[:, 0] = keys[:, 0] + bias.repeat(keys.shape[0] // self.channels)
-            keys = F.normalize(keys, dim=-1)
-        return keys
 
     @contextlib.contextmanager
     def _cache_build_lock(self, values: np.ndarray):
@@ -233,7 +217,6 @@ class RelationalPredictiveContrastGeometryBranch(GeometryBranch):
                 self._prepared_values_device = values_device
                 self._prepared_relative_values_device = relative_values_device
                 self._prepared_coherence_device = coherence_device
-            self._prepared_relation_weights = relation_weights
             self._prepared_coherence = coherence
             self._prepared_relative_values = relative_values
             nonzero = coherence > 1e-8
@@ -254,15 +237,6 @@ class RelationalPredictiveContrastGeometryBranch(GeometryBranch):
             else:
                 with self._cache_build_lock(values):
                     super().prepare_memory(values, device)
-            if self.cache_used and self.loaded_cache_version == 5 and self.memory_keys.numel():
-                weights = self._prepared_relation_weights
-                indices = torch.arange(1, self.channels + 1, device=weights.device,
-                                       dtype=weights.dtype)
-                signal = (weights * indices.unsqueeze(0)).sum(dim=1)
-                bias = (0.05 * signal / signal.abs().mean().clamp_min(1e-6)).to(self.memory_keys)
-                self.memory_keys = self.memory_keys.clone()
-                self.memory_keys[:, 0] += bias[self.memory_channels]
-                self.memory_keys = F.normalize(self.memory_keys, dim=-1)
         finally:
             self._prepared_values_device = None
             self._prepared_relative_values_device = None

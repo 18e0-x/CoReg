@@ -820,7 +820,9 @@ class DLinearMemory(ModelBase):
                 "memory_eval_runtime_batch_size",
             }
         }
+        # Keep recovery checkpoints separate from runs with offset RoleGeo keys.
         signature_payload = {
+            "role_key_protocol": "normalized_encoder_output",
             "model": f"{self.__class__.__module__}.{self.__class__.__qualname__}",
             "data_sha256": hashlib.sha256(
                 np.ascontiguousarray(train_data.values, dtype=np.float32).view(np.uint8)
