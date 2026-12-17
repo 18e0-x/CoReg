@@ -56,13 +56,12 @@ def temporal_laplacian_component(
 
 class DualPathFusion(nn.Module):
 
-    def __init__(self, topk: int, hidden_dim: int, pred_len: int):
+    def __init__(self, topk: int, hidden_dim: int):
         super().__init__()
         from ts_benchmark.baselines.coreg_public._engine.geometry_model import GeometryLearnedFusion
 
         self.multiscale = GeometryLearnedFusion(topk, hidden_dim)
         self.relational = GeometryLearnedFusion(topk, hidden_dim)
-        self.horizon_logits = nn.Parameter(torch.zeros(int(pred_len)))
 
     @property
     def context_mode(self) -> str:
@@ -255,7 +254,9 @@ class MultiscaleRetrievalGeometryModel(GeometryModel):
             if cuda_rng is not None:
                 torch.cuda.set_rng_state_all(cuda_rng)
         original_fusion = self.fusion
-        self.fusion = DualPathFusion(self.memory_branch.topk, int(getattr(configs, "memory_fusion_hidden", 128)), self.pred_len)
+        self.fusion = DualPathFusion(
+            self.memory_branch.topk, int(getattr(configs, "memory_fusion_hidden", 128))
+        )
         self.fusion.multiscale = original_fusion
         self.memory_branch.relational_exact_branch = relational_reference.memory_branch
         self.fusion.relational = relational_reference.fusion
