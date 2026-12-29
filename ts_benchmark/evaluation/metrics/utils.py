@@ -1,0 +1,28 @@
+
+from typing import List
+
+from statsmodels.tsa.stattools import acf
+from scipy.signal import argrelextrema
+import numpy as np
+
+
+def find_length(data: np.ndarray) -> int:
+    if len(data.shape) > 1:
+        return 0
+
+    data = data[: min(20000, len(data))]
+    base = 3
+    auto_corr = acf(data, nlags=400, fft=True)[base:]
+    local_max = argrelextrema(auto_corr, np.greater)[0]
+    try:
+        max_local_max = np.argmax([auto_corr[lcm] for lcm in local_max])
+        if local_max[max_local_max] < 3 or local_max[max_local_max] > 300:
+            return 125
+        return local_max[max_local_max] + base
+    except:
+        return 125
+
+
+def get_list_anomaly(labels: np.ndarray) -> List[int]:
+    end_pos = np.diff(np.array(labels, dtype=int), append=0) < 0
+    return np.diff(np.cumsum(labels)[end_pos], prepend=0)
